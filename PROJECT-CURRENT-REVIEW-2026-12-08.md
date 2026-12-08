@@ -197,4 +197,14 @@ The app is aimed at elderly users, but:
 - Logged-in views tested by seeding a valid API token into localStorage, since the UI login path is broken.
 - No secret values were printed or recorded during review.
 
+## 13. Repository & Archive Note (added after review)
+
+- Target GitHub repository: `Alimecsy/Health-Tracker-Trakipadi` (public, default branch `main`).
+- It previously held a separate, two-file **health-bridge** service (Express + Supabase + Telegram integration; tables `person`, `conversation_state`, `daily_check`; env vars `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `BRIDGE_SECRET`). It has been preserved on branch **`archive/health-bridge-2025-10-12`** (commit `af843161`) and is no longer on `main`.
+- `main` now contains this frontend + mock backend project (45 tracked files). Local hygiene: `.gitignore` added; `node_modules`, `dist` and `.env` untracked.
+- Caveat: the original local initial commit still contains `node_modules` in its history (~47 MB), so the repository remains larger than its working tree. A history rewrite is optional if size becomes a problem.
+- The archived health-bridge service looks like a real Supabase/Telegram backend and may be the intended production backend; it should be reviewed before being discarded or merged.
+
+---
+
 **Reviewer note for Oracle Mai:** the two highest-signal questions are (a) whether this is a real product (security bar) and (b) whether "today" must appear immediately in the core loop. Both change priorities more than any code detail in this document.
