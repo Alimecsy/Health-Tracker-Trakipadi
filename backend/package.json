@@ -1,27 +1,30 @@
 {
-  "name": "healthcare-app-mock-backend",
-  "version": "1.0.0",
-  "description": "Mock backend for the elder care health tracker app",
+  "name": "healthcare-app-backend",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Health Tracker Trakipadi API",
   "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "node --watch server.js",
+    "migrate": "node scripts/migrate.js",
+    "db:reset": "node scripts/migrate.js --reset",
+    "seed": "node scripts/seed.js",
+    "test": "node --env-file=.env.test --test --test-concurrency=1 test/*.test.js",
+    "test:reset": "node --env-file=.env.test scripts/migrate.js --reset"
   },
   "dependencies": {
-    "express": "^4.18.2",
+    "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
-    "jsonwebtoken": "^9.0.0",
-    "bcryptjs": "^2.4.3"
+    "dotenv": "^16.4.5",
+    "express": "^4.18.2",
+    "pg": "^8.13.1",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
-    "nodemon": "^2.0.22"
-  },
-  "keywords": [
-    "healthcare",
-    "mock-server",
-    "api",
-    "elder-care"
-  ],
-  "author": "Elder Care Health Tracker",
-  "license": "MIT"
+    "supertest": "^7.0.0"
+  }
 }

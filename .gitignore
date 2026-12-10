@@ -9,8 +9,9 @@ coverage/
 
 # Environment files (keep local copies, never commit)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.test.example
 
 # OS / editor noise
 .DS_Store

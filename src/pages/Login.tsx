@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/Button';
@@ -9,23 +9,26 @@ const Login: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const { login, isLoading } = useAuth();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { login, user } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (user) navigate('/', { replace: true });
+  }, [user, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setIsSubmitting(true);
 
     try {
-      const success = await login(email, password);
-      if (success) {
-        navigate('/');
-      } else {
-        setError('Invalid email or password');
-      }
+      await login(email, password);
+      navigate('/', { replace: true });
     } catch (err: unknown) {
-      const error = err as Error;
-      setError(error.message || 'An error occurred during login');
+      setError(err instanceof Error ? err.message : 'An error occurred during login');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -33,7 +36,7 @@ const Login: React.FC = () => {
     <div className="max-w-md mx-auto p-6">
       <div className="text-center mb-8">
         <h1 className="text-3xl font-bold text-gray-900">Elder Care Tracker</h1>
-        <p className="text-gray-600 mt-2">Securely track your health vitals</p>
+        <p className="text-gray-600 mt-2">Securely track health readings together</p>
       </div>
 
       {error && (
@@ -53,8 +56,9 @@ const Login: React.FC = () => {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="your.email@example.com"
+            autoComplete="email"
             required
-            disabled={isLoading}
+            disabled={isSubmitting}
             className="w-full p-3 text-lg"
           />
         </div>
@@ -69,8 +73,9 @@ const Login: React.FC = () => {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
+            autoComplete="current-password"
             required
-            disabled={isLoading}
+            disabled={isSubmitting}
             className="w-full p-3 text-lg"
           />
         </div>
@@ -78,9 +83,9 @@ const Login: React.FC = () => {
         <Button
           type="submit"
           className="w-full py-3 text-lg"
-          disabled={isLoading}
+          disabled={isSubmitting}
         >
-          {isLoading ? (
+          {isSubmitting ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Signing In...
@@ -90,15 +95,9 @@ const Login: React.FC = () => {
       </form>
 
       <div className="mt-6 text-center">
-        <p className="text-gray-600">
-          Don&apos;t have an account?{' '}
-          <button
-            onClick={() => navigate('/register')}
-            disabled={isLoading}
-            className="text-blue-600 hover:text-blue-800 font-medium disabled:opacity-50"
-          >
-            Register
-          </button>
+        <p className="text-gray-600 text-sm">
+          Pilot accounts are created by the profile owner. Ask them for an invitation
+          rather than registering a new account.
         </p>
       </div>
     </div>

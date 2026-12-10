@@ -1,275 +1,136 @@
 # Elder Care Health Tracker
 
-Health tracking app for elderly people with doctor-friendly reporting. This application allows elderly users to track their health vitals daily and generate comprehensive reports that doctors can review to see trends over time - like a "bank statement" for health data.
+A home health tracker for one older adult and the people trusted to help record and review their readings. The pilot keeps blood pressure, glucose, temperature and sleep-quality readings in Neon Postgres, and scopes every reading to both a patient profile and the account that entered it.
 
-## 🎯 Purpose & Vision
+## Stage 1 scope
 
-The Elder Care Health Tracker is designed to solve the critical gap between elderly patients and healthcare providers. It enables:
-- **Daily Health Monitoring**: Track vital signs like blood pressure, glucose, sleep, and meal data
-- **Trend Analysis**: Visualize health patterns over time
-- **Doctor Integration**: Generate reports that healthcare providers can quickly understand
-- **Caregiver Support**: Allow family members to monitor their loved ones' health
+- Normal account sign-in, with server-side sessions and no self-registration.
+- A patient profile is separate from the login account.
+- Profile membership controls access: `owner`, `recorder` or `viewer`.
+- Every reading records the patient profile, the author account and the measurement time.
+- Readings are validated on the server and stored as individual rows; missing values are stored as `NULL`, never zero.
+- Cached readings and queued offline writes are scoped to the account and profile. Queued writes are only uploaded after the current membership role is re-checked.
 
-## 🏗️ Architecture Overview
+Not included yet: email delivery of invitations, password reset, PDF export and production deployment. Those belong to later issues.
 
-### Frontend Stack
-- **Framework**: React 18 with TypeScript
-- **Routing**: React Router DOM for navigation
-- **Styling**: Tailwind CSS with custom accessibility components
-- **Data Fetching**: Custom API service with offline-first approach
-- **State Management**: React Context API
-- **Charts**: Recharts for data visualization
-- **Build Tool**: Vite
+## Data model
 
-### Key Data Models
-The app works with the following core entities:
+| Table | Purpose |
+| --- | --- |
+| `accounts` | One login per person: email, password hash, display name. |
+| `auth_sessions` | Hashed bearer tokens with an expiry and revocation time. |
+| `patient_profiles` | The person whose readings are being tracked. |
+| `profile_memberships` | Which account may access which profile, and with what role. |
+| `profile_invitations` | Single-use, expiring, email-bound invitations. |
+| `observations` | One measurement per row; belongs to `profile_id` and records `author_account_id`. |
+| `schema_migrations` | Applied migration filenames; created and maintained by the migration runner. |
 
-#### User
-```typescript
-interface User {
-  id: string;
-  name: string;
-  email: string;
-  avatar?: string;
-  createdAt: string;
-}
+Roles:
+
+- **Owner** manages readings, members and invitations, and can correct any entry.
+- **Recorder** can add readings and correct or delete their own entries.
+- **Viewer** can read readings and reports only.
+
+Membership is checked on every request, so revoking a member takes effect on their next request even if their login session remains valid.
+
+## Setup
+
+### 1. Database
+
+Create a Neon project (or any Postgres 14+ database) and a database for the app. Keep the connection string server-side; it is never exposed through Vite.
+
+### 2. Backend configuration
+
+```bash
+cd backend
+cp .env.example .env
 ```
 
-#### Health Vitals
-```typescript
-interface UserVital {
-  id: string;
-  userId: string;
-  date: string; // ISO string
-  bpSystolic?: number;      // Blood pressure systolic
-  bpDiastolic?: number;     // Blood pressure diastolic
-  glucose?: number;         // Blood glucose level
-  sleepHours?: number;      // Hours of sleep
-  appetite?: 'poor' | 'fair' | 'good' | 'excellent'; // Appetite rating
-  mealType?: 'breakfast' | 'lunch' | 'dinner' | 'snack'; // Type of meal
-  notes?: string;           // Additional notes
-}
+Fill in `.env`:
+
+```dotenv
+NODE_ENV=development
+PORT=5001
+APP_ORIGIN=http://localhost:3000
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
+SESSION_SECRET=<at least 32 random characters: openssl rand -hex 32>
+SESSION_TTL_HOURS=24
+SEED_PASSWORD=<a development-only password>
 ```
 
-## 🔧 API Integration Points
+Install dependencies and create the schema:
 
-The frontend communicates with a backend API through the following endpoints:
-
-### Authentication Endpoints
-- `POST /api/auth/login` - User login
-- `POST /api/auth/register` - User registration
-- `POST /api/auth/logout` - User logout
-
-### Health Data Endpoints
-- `GET /api/vitals/:userId` - Get user vitals (with optional startDate and endDate query params)
-- `POST /api/vitals` - Add a new vital record
-- `PUT /api/vitals/:id` - Update an existing vital record
-- `DELETE /api/vitals/:id` - Delete a vital record
-
-### Reports Endpoints
-- `GET /api/reports/:userId` - Get health reports (with startDate and endDate query params)
-
-## 📱 Core Features
-
-### 1. Authentication System
-- Secure login/logout with JWT tokens
-- User session persistence
-- Protected routes for authenticated users only
-
-### 2. Offline-First Architecture
-The app implements a robust offline-first strategy:
-- **Local Storage**: All vitals are stored locally when offline
-- **Sync Queue**: Pending actions are queued for later synchronization
-- **Automatic Sync**: When connectivity is restored, pending data is automatically synced
-- **Event Listeners**: Online/offline events trigger appropriate actions
-
-### 3. Vital Tracking
-Users can track different types of health data:
-- **Blood Pressure**: Systolic and diastolic measurements
-- **Glucose Levels**: Blood sugar readings
-- **Sleep Tracking**: Hours of sleep and quality
-- **Meal Tracking**: Meal type and appetite rating
-
-### 4. Data Visualization
-- **Interactive Charts**: Recharts-based visualizations
-- **Time Range Selection**: View data from different periods (week, month, 3 months, custom)
-- **Brush Functionality**: Zoom into specific date ranges
-- **Multiple Vital Types**: Separate charts for different health metrics
-
-### 5. Report Generation
-- **Doctor-Friendly Reports**: Clear, concise data presentation
-- **Time-Based Analysis**: Trends over selected time periods
-- **Export Capabilities**: PDF, email, and print options
-
-## 🛠️ Backend Requirements
-
-### Database Schema Recommendations
-
-#### Users Table
-```sql
-CREATE TABLE users (
-  id UUID PRIMARY KEY,
-  name VARCHAR(255) NOT NULL,
-  email VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  avatar_url TEXT,
-  created_at TIMESTAMP DEFAULT NOW(),
-  updated_at TIMESTAMP DEFAULT NOW()
-);
+```bash
+cd backend
+npm install
+npm run migrate
+npm run seed
 ```
 
-#### Health Vitals Table
-```sql
-CREATE TABLE health_vitals (
-  id UUID PRIMARY KEY,
-  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-  date TIMESTAMP NOT NULL,
-  bp_systolic INTEGER,           -- Blood pressure systolic (50-300 range)
-  bp_diastolic INTEGER,          -- Blood pressure diastolic (30-200 range)
-  glucose INTEGER,               -- Glucose level (20-600 mg/dL)
-  sleep_hours DECIMAL(3,1),      -- Sleep hours (0-24 range)
-  appetite VARCHAR(20),          -- 'poor', 'fair', 'good', 'excellent'
-  meal_type VARCHAR(20),         -- 'breakfast', 'lunch', 'dinner', 'snack'
-  notes TEXT,
-  created_at TIMESTAMP DEFAULT NOW(),
-  updated_at TIMESTAMP DEFAULT NOW(),
-  
-  CHECK (bp_systolic IS NULL OR (bp_systolic BETWEEN 50 AND 300)),
-  CHECK (bp_diastolic IS NULL OR (bp_diastolic BETWEEN 30 AND 200)),
-  CHECK (glucose IS NULL OR (glucose BETWEEN 20 AND 600)),
-  CHECK (sleep_hours IS NULL OR (sleep_hours BETWEEN 0 AND 24)),
-  CHECK (appetite IN ('poor', 'fair', 'good', 'excellent')),
-  CHECK (meal_type IN ('breakfast', 'lunch', 'dinner', 'snack'))
-);
+`npm run migrate` applies every file in `backend/migrations` once, in order, inside `schema_migrations`. `npm run seed` creates synthetic pilot accounts and readings and is safe to run repeatedly. Never run the seed against data belonging to real people.
+
+### 3. Frontend
+
+```bash
+# from the repository root
+cp .env.example .env
+npm install
+npm run dev
 ```
 
-### API Requirements
+The client runs at `http://localhost:3000` and calls `VITE_API_URL` (default `http://localhost:5001/api`). Run the API separately with `cd backend && npm run dev`.
 
-#### Authentication
-- **JWT-based authentication** with refresh tokens
-- **Secure password storage** using bcrypt or similar
-- **Rate limiting** to prevent brute force attacks
-- **Email verification** for new accounts
+### 4. Synthetic pilot accounts
 
-#### Health Data Endpoints
+`npm run seed` creates four verified accounts. Their password is `SEED_PASSWORD` from `backend/.env` and is not printed to the terminal.
 
-**GET /api/vitals/:userId**
-- **Query Parameters**: `startDate`, `endDate` (ISO date strings)
-- **Authentication**: Required (JWT in Authorization header)
-- **Response**: Array of UserVital objects
-- **Pagination**: Implement pagination for large datasets
+| Account | Role on "Margaret Example" |
+| --- | --- |
+| `owner@example.test` | Owner |
+| `recorder@example.test` | Recorder |
+| `viewer@example.test` | Viewer |
+| `outsider@example.test` | Owner of a separate "Tom Example" profile; no access to Margaret |
 
-**POST /api/vitals**
-- **Authentication**: Required (JWT in Authorization header)
-- **Request Body**: UserVital object (without ID)
-- **Response**: Created UserVital object with ID
-- **Validation**: Validate all input ranges (BP ranges, glucose levels, etc.)
+These are fixtures for development and tests only.
 
-**PUT /api/vitals/:id**
-- **Authentication**: Required (verify user owns the record)
-- **Request Body**: Partial UserVital object
-- **Response**: Updated UserVital object
+## Tests
 
-**DELETE /api/vitals/:id**
-- **Authentication**: Required (verify user owns the record)
-- **Response**: Success confirmation
+Create a **separate** test database and copy the test configuration:
 
-#### Reports Endpoint
+```bash
+cd backend
+cp .env.test.example .env.test
+# point DATABASE_URL at a dedicated test database
+npm test
+```
 
-**GET /api/reports/:userId**
-- **Authentication**: Required (JWT in Authorization header)
-- **Query Parameters**: `startDate`, `endDate` (required)
-- **Response**: Aggregated health data with averages and trends
-- **Caching**: Consider caching for performance
+The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, invitations, revocation and repeatable setup from a clean database.
 
-### Security Considerations
+`npm run db:reset` refuses to drop a non-test database unless `ALLOW_DB_RESET=1` is set. Never point `.env.test` at a database holding real data.
 
-#### Data Protection
-- **HIPAA Compliance**: Ensure all health data is handled according to regulations
-- **Data Encryption**: Encrypt health data both in transit and at rest
-- **Access Control**: Implement proper RBAC (Role-Based Access Control)
-- **Audit Logs**: Track all data access and modifications
+## API summary
 
-#### API Security
-- **Rate Limiting**: Prevent API abuse
-- **Input Sanitization**: Validate and sanitize all inputs
-- **Authentication**: JWT tokens with proper expiration
-- **Authorization**: Verify user permissions for each operation
+All profile routes require `Authorization: Bearer <session token>`.
 
-### Performance Requirements
+| Method | Route | Access |
+| --- | --- | --- |
+| `POST` | `/api/auth/login` | Public |
+| `POST` | `/api/auth/logout` | Signed in |
+| `GET` | `/api/auth/me` | Signed in |
+| `GET` | `/api/profiles` | Signed in; own memberships |
+| `POST` | `/api/profiles` | Signed in; creates an owned profile |
+| `GET` | `/api/profiles/:profileId/observations` | Any member |
+| `POST` | `/api/profiles/:profileId/observations` | Owner or recorder |
+| `PUT` / `DELETE` | `/api/profiles/:profileId/observations/:id` | Owner, or recorder for their own entry |
+| `GET` | `/api/profiles/:profileId/reports` | Any member |
+| `GET` | `/api/profiles/:profileId/members` | Owner |
+| `POST` | `/api/profiles/:profileId/members/invitations` | Owner; returns a one-time token |
+| `DELETE` | `/api/profiles/:profileId/members/invitations/:id` | Owner |
+| `PATCH` / `DELETE` | `/api/profiles/:profileId/members/:accountId` | Owner |
+| `POST` | `/api/invitations/accept` | Signed in; invited email only |
 
-#### Database Optimization
-- **Indexes**: Proper indexing on user_id, date, and commonly queried fields
-- **Partitioning**: Consider time-based partitioning for large datasets
-- **Caching**: Implement Redis or similar for frequently accessed data
-- **Aggregation**: Optimize queries for report generation
+Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only `endDate` includes that whole day.
 
-#### API Performance
-- **Response Caching**: Cache API responses where appropriate
-- **Compression**: Enable gzip compression
-- **Pagination**: Implement for large datasets
-- **Optimization**: Optimize image sizes and API payloads
+## Offline behaviour
 
-### Monitoring & Analytics
-
-#### Backend Monitoring
-- **Logging**: Comprehensive request/response logging
-- **Error Tracking**: Centralized error monitoring
-- **Performance Metrics**: Track API response times
-- **Database Monitoring**: Monitor query performance
-
-#### Healthcare Compliance
-- **Audit Trail**: Track all health data changes
-- **Data Retention**: Implement proper data retention policies
-- **Backup Strategy**: Regular data backups with encryption
-- **Business Continuity**: Disaster recovery plan
-
-## 🚀 Deployment Considerations
-
-### Environment Variables
-- `VITE_API_URL`: Backend API URL
-- `NODE_ENV`: Application environment
-
-### Backend Configuration
-- **Database Connection Pooling**: For efficient database connections
-- **Environment Configuration**: Different configs for dev/staging/prod
-- **Health Checks**: API endpoints for monitoring
-- **SSL Certificates**: For secure communication
-
-## 📋 Implementation Checklist for Backend
-
-### Critical Requirements
-- [ ] User authentication with JWT
-- [ ] Health vitals CRUD operations
-- [ ] Proper input validation and sanitization
-- [ ] Database indexes for performance
-- [ ] HIPAA compliance measures
-- [ ] Rate limiting and security measures
-- [ ] API documentation
-
-### Recommended Features
-- [ ] User roles and permissions
-- [ ] Data export capabilities
-- [ ] Email notifications
-- [ ] Backup and recovery procedures
-- [ ] API rate limiting and quotas
-- [ ] Comprehensive logging and monitoring
-
-### Advanced Features
-- [ ] Real-time data synchronization
-- [ ] Medical device integration (Bluetooth BP monitors, etc.)
-- [ ] Healthcare provider portal
-- [ ] Telemedicine integration
-- [ ] Advanced analytics and AI insights
-
-## 🤝 Integration Points
-
-The frontend expects the following behavior from the backend:
-
-1. **Authentication Flow**: Standard JWT authentication with proper error responses
-2. **Data Validation**: Backend validation of health metrics with appropriate error messages
-3. **Response Format**: Consistent JSON responses following REST principles
-4. **Error Handling**: Standardized error response format
-5. **Performance**: API responses < 500ms for optimal user experience
-
-This comprehensive backend implementation will provide the perfect foundation for the Elder Care Health Tracker frontend to function optimally while ensuring security, compliance, and performance requirements are met.
+Readings fetched from the server are cached per account and per profile. A reading added while offline is queued with a client-generated id, shown as waiting to sync, and retried when the browser comes back online. Before uploading, the client fetches the current profile list; writes for a profile the account can no longer record to are blocked rather than silently reassigned.

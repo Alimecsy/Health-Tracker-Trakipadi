@@ -1,133 +1,161 @@
-import React, { useState, useEffect } from 'react';
-import { format, subDays, parseISO } from 'date-fns';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Brush } from 'recharts';
-import { Button } from '../components/ui/Button';
+import React, { useEffect, useState } from 'react';
+import { format, parseISO, subDays } from 'date-fns';
+import {
+  Brush,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { Input } from '../components/ui/Input';
 import { useAuth } from '../contexts/AuthContext';
 import { healthDataService } from '../services/healthData';
-import { UserVital } from '../types';
+import { Observation } from '../types';
 import { toast } from 'react-hot-toast';
 
-const Reports: React.FC = () => {
-  const ranges: { id: 'week' | 'month' | '3months' | 'custom'; label: string }[] = [
-    { id: 'week', label: 'Last 7 Days' },
-    { id: 'month', label: 'Last 30 Days' },
-    { id: '3months', label: 'Last 3 Months' },
-    { id: 'custom', label: 'Custom Range' }
-  ];
+type RangeId = 'week' | 'month' | '3months' | 'custom';
 
-  const { user } = useAuth();
-  const [dateRange, setDateRange] = useState<'week' | 'month' | '3months' | 'custom'>('week');
+const RANGES: { id: RangeId; label: string }[] = [
+  { id: 'week', label: 'Last 7 Days' },
+  { id: 'month', label: 'Last 30 Days' },
+  { id: '3months', label: 'Last 3 Months' },
+  { id: 'custom', label: 'Custom Range' },
+];
+
+function chartDate(measuredAt: string): string {
+  return format(parseISO(measuredAt), 'MMM dd');
+}
+
+const Reports: React.FC = () => {
+  const { user, activeProfile } = useAuth();
+  const [dateRange, setDateRange] = useState<RangeId>('week');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
-  const [vitals, setVitals] = useState<UserVital[]>([]);
+  const [observations, setObservations] = useState<Observation[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchVitals = async () => {
-      if (!user) return;
+    if (!user || !activeProfile) {
+      setObservations([]);
+      setIsLoading(false);
+      return;
+    }
+
+    let startDate: string;
+    let endDate: string;
+
+    if (dateRange === 'custom') {
+      if (!customStart || !customEnd) {
+        setIsLoading(false);
+        return;
+      }
+      startDate = customStart;
+      endDate = customEnd;
+    } else {
+      const days = dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 90;
+      startDate = subDays(new Date(), days - 1).toISOString().slice(0, 10);
+      endDate = new Date().toISOString().slice(0, 10);
+    }
+
+    let cancelled = false;
+
+    const fetchReadings = async () => {
+      setIsLoading(true);
+      setError(null);
 
       try {
-        setIsLoading(true);
-        setError(null);
+        const fetched = await healthDataService.getObservations(
+          { accountId: user.id, profileId: activeProfile.id },
+          { startDate, endDate }
+        );
 
-        let startDate, endDate;
-
-        switch (dateRange) {
-          case 'week':
-            startDate = subDays(new Date(), 7);
-            endDate = new Date();
-            break;
-          case 'month':
-            startDate = subDays(new Date(), 30);
-            endDate = new Date();
-            break;
-          case '3months':
-            startDate = subDays(new Date(), 90);
-            endDate = new Date();
-            break;
-          case 'custom':
-            if (customStart && customEnd) {
-              startDate = new Date(customStart);
-              endDate = new Date(customEnd);
-            } else {
-              return; // Don't fetch if custom dates aren't set
-            }
-            break;
+        if (!cancelled) {
+          setObservations(
+            [...fetched].sort(
+              (left, right) =>
+                new Date(left.measuredAt).getTime() - new Date(right.measuredAt).getTime()
+            )
+          );
         }
-
-        // Format dates as YYYY-MM-DD
-        const startStr = startDate.toISOString().split('T')[0];
-        const endStr = endDate.toISOString().split('T')[0];
-
-        const fetchedVitals = await healthDataService.getVitals(user.id, startStr, endStr);
-        setVitals(fetchedVitals);
       } catch (err) {
-        console.error('Error fetching vitals:', err);
-        setError('Failed to load health reports');
-        toast.error('Could not load your health reports');
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : 'Failed to load health reports'
+          );
+          toast.error('Could not load the health report');
+        }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
-    fetchVitals();
-  }, [user, dateRange, customStart, customEnd]);
+    void fetchReadings();
 
-  // Format data for charts
-  const bloodPressureData = vitals
-    .filter(vital => vital.bpSystolic !== undefined && vital.bpDiastolic !== undefined)
-    .map(vital => ({
-      date: format(parseISO(vital.date), 'MMM dd'),
-      systolic: vital.bpSystolic,
-      diastolic: vital.bpDiastolic
-    }));
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeProfile, dateRange, customStart, customEnd]);
 
-  const glucoseData = vitals
-    .filter(vital => vital.glucose !== undefined)
-    .map(vital => ({
-      date: format(parseISO(vital.date), 'MMM dd'),
-      glucose: vital.glucose
-    }));
+  if (!user) return null;
 
-  const sleepData = vitals
-    .filter(vital => vital.sleepHours !== undefined)
-    .map(vital => ({
-      date: format(parseISO(vital.date), 'MMM dd'),
-      sleepHours: vital.sleepHours
-    }));
-
-  if (!user) {
+  if (!activeProfile) {
     return (
       <div className="p-4 text-center">
-        <h1 className="text-2xl font-bold text-gray-900 mb-4">Please Log In</h1>
-        <p className="text-gray-600 mb-4">To access your health reports</p>
-        <a
-          href="/login"
-          className="inline-block bg-blue-600 text-white px-6 py-3 rounded-lg font-medium hover:bg-blue-700"
-        >
-          Sign In
-        </a>
+        <h1 className="text-2xl font-bold text-gray-900 mb-4">No profile selected</h1>
+        <p className="text-gray-600">Create or join a patient profile to see reports.</p>
       </div>
     );
   }
 
+  const bloodPressureData = observations
+    .filter((observation) => observation.kind === 'blood_pressure')
+    .map((observation) => ({
+      date: chartDate(observation.measuredAt),
+      systolic: observation.bpSystolic,
+      diastolic: observation.bpDiastolic,
+    }));
+
+  const glucoseData = observations
+    .filter((observation) => observation.kind === 'glucose')
+    .map((observation) => ({
+      date: chartDate(observation.measuredAt),
+      glucose: observation.glucose,
+    }));
+
+  const temperatureData = observations
+    .filter((observation) => observation.kind === 'temperature')
+    .map((observation) => ({
+      date: chartDate(observation.measuredAt),
+      temperature: observation.temperatureCelsius,
+    }));
+
+  const sleepData = observations
+    .filter((observation) => observation.kind === 'sleep_quality')
+    .map((observation) => ({
+      date: chartDate(observation.measuredAt),
+      sleepQuality: observation.sleepQuality,
+    }));
+
   return (
     <div className="p-4 max-w-4xl mx-auto">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">Health Reports</h1>
+      <h1 className="text-2xl font-bold text-gray-900 mb-1">Health Reports</h1>
+      <p className="text-gray-600 mb-6">{activeProfile.displayName}</p>
 
-      {/* Date Range Selector */}
       <div className="mb-6 p-4 bg-white rounded-xl shadow-sm border border-gray-200">
         <h2 className="text-lg font-semibold text-gray-900 mb-3">Select Time Range</h2>
         <div className="flex flex-wrap gap-2 mb-4">
-          {ranges.map((range) => (
+          {RANGES.map((range) => (
             <button
               key={range.id}
-              className={`px-4 py-2 rounded-lg text-sm font-medium ${dateRange === range.id
-                ? 'bg-blue-600 text-white'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                }`}
+              className={`px-4 py-2 rounded-lg text-sm font-medium ${
+                dateRange === range.id
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
               onClick={() => setDateRange(range.id)}
             >
               {range.label}
@@ -144,7 +172,7 @@ const Reports: React.FC = () => {
               <Input
                 type="date"
                 value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
+                onChange={(event) => setCustomStart(event.target.value)}
                 className="w-full"
               />
             </div>
@@ -155,7 +183,7 @@ const Reports: React.FC = () => {
               <Input
                 type="date"
                 value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
+                onChange={(event) => setCustomEnd(event.target.value)}
                 className="w-full"
               />
             </div>
@@ -163,161 +191,135 @@ const Reports: React.FC = () => {
         )}
       </div>
 
-      {/* Loading state */}
       {isLoading && (
         <div className="flex justify-center items-center py-12">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600" />
         </div>
       )}
 
-      {/* Error state */}
       {error && (
         <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-4">
           {error}
         </div>
       )}
 
-      {/* Vital Reports */}
-      {!isLoading && !error && (
-        <div className="space-y-8">
-          {/* Blood Pressure Chart */}
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-semibold text-gray-900">Blood Pressure</h2>
-              <Button variant="outline" size="sm">
-                Export Data
-              </Button>
-            </div>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={bloodPressureData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                  <XAxis dataKey="date" />
-                  <YAxis domain={[60, 140]} />
-                  <Tooltip
-                    formatter={(value) => [`${value} mmHg`, 'Value']}
-                    labelFormatter={(label) => `Date: ${label}`}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="systolic"
-                    stroke="#3b82f6"
-                    strokeWidth={2}
-                    name="Systolic"
-                    dot={{ r: 4 }}
-                    activeDot={{ r: 6 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="diastolic"
-                    stroke="#ef4444"
-                    strokeWidth={2}
-                    name="Diastolic"
-                    dot={{ r: 4 }}
-                    activeDot={{ r: 6 }}
-                  />
-                  <Brush dataKey="date" height={30} stroke="#8884d8" />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="mt-4 text-sm text-gray-500">
-              <p>Target: Less than 120/80 mmHg</p>
-            </div>
-          </div>
-
-          {/* Glucose Chart */}
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-semibold text-gray-900">Glucose Levels</h2>
-              <Button variant="outline" size="sm">
-                Export Data
-              </Button>
-            </div>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={glucoseData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                  <XAxis dataKey="date" />
-                  <YAxis domain={[70, 140]} />
-                  <Tooltip
-                    formatter={(value) => [`${value} mg/dL`, 'Value']}
-                    labelFormatter={(label) => `Date: ${label}`}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="glucose"
-                    stroke="#10b981"
-                    strokeWidth={2}
-                    name="Glucose"
-                    dot={{ r: 4 }}
-                    activeDot={{ r: 6 }}
-                  />
-                  <Brush dataKey="date" height={30} stroke="#8884d8" />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="mt-4 text-sm text-gray-500">
-              <p>Target: 70-99 mg/dL (fasting)</p>
-            </div>
-          </div>
-
-          {/* Sleep Chart */}
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-semibold text-gray-900">Sleep Hours</h2>
-              <Button variant="outline" size="sm">
-                Export Data
-              </Button>
-            </div>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={sleepData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                  <XAxis dataKey="date" />
-                  <YAxis domain={[0, 12]} />
-                  <Tooltip
-                    formatter={(value) => [`${value} hours`, 'Value']}
-                    labelFormatter={(label) => `Date: ${label}`}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="sleepHours"
-                    stroke="#8b5cf6"
-                    strokeWidth={2}
-                    name="Sleep Hours"
-                    dot={{ r: 4 }}
-                    activeDot={{ r: 6 }}
-                  />
-                  <Brush dataKey="date" height={30} stroke="#8884d8" />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="mt-4 text-sm text-gray-500">
-              <p>Target: 7-9 hours per night</p>
-            </div>
-          </div>
+      {!isLoading && !error && observations.length === 0 && (
+        <div className="bg-gray-50 p-6 rounded-lg text-center text-gray-600">
+          No readings in this range.
         </div>
       )}
 
-      {/* Doctor Share Section */}
-      <div className="mt-8 bg-blue-50 p-6 rounded-xl border border-blue-200">
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">Share with Your Doctor</h2>
-        <p className="text-gray-700 mb-4">
-          Generate a comprehensive report to share with your healthcare provider.
-          The report will include all tracked vitals for the selected time period.
-        </p>
-        <div className="flex flex-wrap gap-3">
-          <Button className="bg-blue-600 hover:bg-blue-700 text-white">
-            Generate PDF Report
-          </Button>
-          <Button variant="outline">
-            Email Report
-          </Button>
-          <Button variant="outline">
-            Print Report
-          </Button>
+      {!isLoading && !error && observations.length > 0 && (
+        <div className="space-y-8">
+          {bloodPressureData.length > 0 && (
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900 mb-4">Blood Pressure</h2>
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={bloodPressureData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                    <XAxis dataKey="date" />
+                    <YAxis domain={[60, 160]} />
+                    <Tooltip formatter={(value) => [`${value} mmHg`, 'Value']} />
+                    <Line
+                      type="monotone"
+                      dataKey="systolic"
+                      stroke="#3b82f6"
+                      strokeWidth={2}
+                      name="Systolic"
+                      dot={{ r: 4 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="diastolic"
+                      stroke="#ef4444"
+                      strokeWidth={2}
+                      name="Diastolic"
+                      dot={{ r: 4 }}
+                    />
+                    <Brush dataKey="date" height={30} stroke="#8884d8" />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {glucoseData.length > 0 && (
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900 mb-4">Glucose</h2>
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={glucoseData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                    <XAxis dataKey="date" />
+                    <YAxis domain={[60, 200]} />
+                    <Tooltip formatter={(value) => [`${value} mg/dL`, 'Value']} />
+                    <Line
+                      type="monotone"
+                      dataKey="glucose"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      name="Glucose"
+                      dot={{ r: 4 }}
+                    />
+                    <Brush dataKey="date" height={30} stroke="#8884d8" />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {temperatureData.length > 0 && (
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900 mb-4">Temperature</h2>
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={temperatureData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                    <XAxis dataKey="date" />
+                    <YAxis domain={[34, 42]} />
+                    <Tooltip formatter={(value) => [`${value} °C`, 'Value']} />
+                    <Line
+                      type="monotone"
+                      dataKey="temperature"
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                      name="Temperature"
+                      dot={{ r: 4 }}
+                    />
+                    <Brush dataKey="date" height={30} stroke="#8884d8" />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {sleepData.length > 0 && (
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-900 mb-4">Sleep Quality</h2>
+              <div className="h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={sleepData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                    <XAxis dataKey="date" />
+                    <YAxis domain={[1, 5]} ticks={[1, 2, 3, 4, 5]} />
+                    <Tooltip formatter={(value) => [`${value}/5`, 'Value']} />
+                    <Line
+                      type="monotone"
+                      dataKey="sleepQuality"
+                      stroke="#8b5cf6"
+                      strokeWidth={2}
+                      name="Sleep Quality"
+                      dot={{ r: 4 }}
+                    />
+                    <Brush dataKey="date" height={30} stroke="#8884d8" />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };
