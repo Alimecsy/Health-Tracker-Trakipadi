@@ -46,6 +46,14 @@ function pickActiveProfileId(
   return null;
 }
 
+function keepOnlyCurrentProfiles(accountId: string, profiles: PatientProfile[]) {
+  // Cached readings for a revoked profile must not survive on the device.
+  OfflineManager.retainCachedProfiles(
+    accountId,
+    profiles.map((profile) => profile.id)
+  );
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [profiles, setProfiles] = useState<PatientProfile[]>([]);
@@ -55,6 +63,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applySession = useCallback(
     (nextUser: AuthUser, nextProfiles: PatientProfile[], preferredProfileId?: string | null) => {
       localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
+      keepOnlyCurrentProfiles(nextUser.id, nextProfiles);
       setUser(nextUser);
       setProfiles(nextProfiles);
       setActiveProfileId(pickActiveProfileId(nextUser.id, nextProfiles, preferredProfileId));
@@ -105,8 +114,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('auth:expired', handleExpired);
   }, []);
 
+  // A profile-scoped 404 means membership was revoked after sign-in.
+  useEffect(() => {
+    const handleRevoked = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ accountId: string; profileId: string }>
+      ).detail;
+      if (!detail || !user || detail.accountId !== user.id) return;
+
+      OfflineManager.removeCachedProfile(detail.accountId, detail.profileId);
+
+      setProfiles((current) => {
+        const next = current.filter((profile) => profile.id !== detail.profileId);
+        setActiveProfileId((activeId) =>
+          pickActiveProfileId(
+            user.id,
+            next,
+            activeId === detail.profileId ? null : activeId
+          )
+        );
+        return next;
+      });
+    };
+
+    window.addEventListener('profile:access-revoked', handleRevoked);
+    return () => window.removeEventListener('profile:access-revoked', handleRevoked);
+  }, [user]);
+
   const refreshProfiles = useCallback(async (): Promise<PatientProfile[]> => {
     const { profiles: freshProfiles } = await api.listProfiles();
+    if (user) keepOnlyCurrentProfiles(user.id, freshProfiles);
     setProfiles(freshProfiles);
 
     if (user) {
@@ -118,7 +155,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return freshProfiles;
   }, [user]);
 
-  // Upload queued readings only after re-reading current membership roles.
+  // Apply every successful membership refresh, even when the queue is empty.
+  // Uploading queued readings happens only after re-reading current roles.
   useEffect(() => {
     if (!user) return;
 
@@ -129,12 +167,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const result = await healthDataService.syncPending(user.id);
         if (cancelled) return;
 
-        if (result.profiles.length > 0 && result.synced + result.blocked > 0) {
-          setProfiles(result.profiles);
-          setActiveProfileId((current) =>
-            pickActiveProfileId(user.id, result.profiles, current)
-          );
-        }
+        keepOnlyCurrentProfiles(user.id, result.profiles);
+        setProfiles(result.profiles);
+        setActiveProfileId((current) =>
+          pickActiveProfileId(user.id, result.profiles, current)
+        );
       } catch {
         // Offline or session expired: keep the queue and try again on reconnect.
       }

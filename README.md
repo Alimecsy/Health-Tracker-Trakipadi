@@ -100,13 +100,27 @@ Create a **separate** test database and copy the test configuration:
 ```bash
 cd backend
 cp .env.test.example .env.test
-# point DATABASE_URL at a dedicated test database
+# set TEST_DATABASE_URL to a dedicated test database whose name ends in _test
 npm test
 ```
 
-The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, invitations, revocation and repeatable setup from a clean database.
+The test configuration is deliberately separate from the app configuration:
+
+- `NODE_ENV=test` requires `TEST_DATABASE_URL`; the ordinary `DATABASE_URL` is never used for tests.
+- The test database name must clearly identify it as disposable (for example `health_tracker_test`).
+- Startup aborts before any destructive SQL if `TEST_DATABASE_URL` is missing, points at the app database, or does not match the reset target.
+
+The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, invitations, revocation and repeatable setup from a clean database. The configuration guard itself has a non-destructive test in `backend/test/config-safety.test.js`.
 
 `npm run db:reset` refuses to drop a non-test database unless `ALLOW_DB_RESET=1` is set. Never point `.env.test` at a database holding real data.
+
+Frontend regression tests run from the repository root:
+
+```bash
+npm test
+```
+
+They cover profile-bound drafts, durable offline saves, revoked-membership cleanup and pending/confirmed reconciliation.
 
 ## API summary
 
@@ -133,4 +147,6 @@ Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps.
 
 ## Offline behaviour
 
-Readings fetched from the server are cached per account and per profile. A reading added while offline is queued with a client-generated id, shown as waiting to sync, and retried when the browser comes back online. Before uploading, the client fetches the current profile list; writes for a profile the account can no longer record to are blocked rather than silently reassigned.
+Readings fetched from the server are cached per account and per profile. A reading added while offline is queued with a client-generated id, shown as waiting to sync, and retried when the browser comes back online. A reading is only reported as queued after the device storage write succeeds; if storage refuses it, the form keeps its values for a retry.
+
+Before uploading, the client fetches the current profile list. Every successful refresh is applied, including an empty list, and cached readings for revoked profiles are purged. Writes for a profile the account can no longer record to are blocked rather than silently reassigned. Confirmed readings replace their local pending copy by `clientObservationId`, so reconnecting cannot leave a duplicate.

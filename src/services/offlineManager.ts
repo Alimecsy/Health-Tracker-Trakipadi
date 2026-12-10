@@ -28,11 +28,22 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+export class OfflineStorageError extends Error {
+  constructor() {
+    super(
+      'Could not save on this device. Free up storage space and try again; your reading is still in the form.'
+    );
+    this.name = 'OfflineStorageError';
+  }
+}
+
 function writeJson(key: string, value: unknown) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
-  } catch (error) {
-    console.error('Failed to write local data:', error);
+  } catch {
+    // Callers must know the write was not durable. Showing "queued" after a
+    // swallowed storage failure would silently lose a health reading.
+    throw new OfflineStorageError();
   }
 }
 
@@ -51,23 +62,102 @@ export class OfflineManager {
     return readJson<Observation[]>(profileCacheKey(accountId, profileId), []);
   }
 
+  /**
+   * Replace the server-backed cache while preserving local copies that still
+   * have a queued write and have not yet been confirmed by the server.
+   */
   static cacheObservations(
     accountId: string,
     profileId: string,
     observations: Observation[]
   ): void {
-    writeJson(profileCacheKey(accountId, profileId), observations);
+    const serverClientIds = new Set(
+      observations
+        .map((observation) => observation.clientObservationId)
+        .filter((id): id is string => Boolean(id))
+    );
+    const queuedClientIds = new Set(
+      this.getPendingWrites(accountId)
+        .filter((write) => !write.blockedReason && write.profileId === profileId)
+        .map((write) => write.input.clientObservationId)
+        .filter((id): id is string => Boolean(id))
+    );
+    const localOnly = this.getCachedObservations(accountId, profileId).filter(
+      (observation) =>
+        observation.clientObservationId !== null &&
+        queuedClientIds.has(observation.clientObservationId) &&
+        !serverClientIds.has(observation.clientObservationId)
+    );
+
+    writeJson(profileCacheKey(accountId, profileId), [...localOnly, ...observations]);
   }
 
+  /**
+   * Add or replace one observation. Confirmed server rows replace their local
+   * pending twin by clientObservationId even though the ids differ.
+   */
   static appendCachedObservation(
     accountId: string,
     profileId: string,
     observation: Observation
   ): void {
+    const clientId = observation.clientObservationId;
     const cached = this.getCachedObservations(accountId, profileId).filter(
-      (item) => item.id !== observation.id
+      (item) =>
+        item.id !== observation.id &&
+        (!clientId || item.clientObservationId !== clientId)
     );
-    this.cacheObservations(accountId, profileId, [observation, ...cached]);
+
+    writeJson(profileCacheKey(accountId, profileId), [observation, ...cached]);
+  }
+
+  static removeCachedObservation(
+    accountId: string,
+    profileId: string,
+    clientObservationId: string | null
+  ): void {
+    const key = profileCacheKey(accountId, profileId);
+    const remaining = this.getCachedObservations(accountId, profileId).filter(
+      (observation) =>
+        !clientObservationId ||
+        observation.clientObservationId !== clientObservationId
+    );
+
+    if (remaining.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      writeJson(key, remaining);
+    }
+  }
+
+  static removeCachedProfile(accountId: string, profileId: string): void {
+    try {
+      localStorage.removeItem(profileCacheKey(accountId, profileId));
+    } catch {
+      // Storage may be unavailable; there is nothing else to clear here.
+    }
+  }
+
+  static retainCachedProfiles(accountId: string, profileIds: string[]): void {
+    const keep = new Set(profileIds);
+    const prefix = `${KEY_PREFIX}:${accountId}:profile:`;
+    const keys: string[] = [];
+
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key && key.startsWith(prefix)) keys.push(key);
+    }
+
+    keys.forEach((key) => {
+      const profileId = key.slice(prefix.length).split(':')[0];
+      if (!keep.has(profileId)) {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // Ignore storage removal failures; the in-memory screen is still cleared.
+        }
+      }
+    });
   }
 
   static clearCachedObservations(accountId: string): void {
@@ -80,7 +170,28 @@ export class OfflineManager {
     keys.forEach((key) => localStorage.removeItem(key));
   }
 
-  static queueWrite(accountId: string, profileId: string, input: ObservationInput): string {
+  /**
+   * A 404 from a profile-scoped endpoint means the account is no longer a
+   * member. Drop its cached readings immediately and let the auth context
+   * remove the profile from the visible screen.
+   */
+  static notifyAccessRevoked(accountId: string, profileId: string): void {
+    this.removeCachedProfile(accountId, profileId);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('profile:access-revoked', {
+          detail: { accountId, profileId },
+        })
+      );
+    }
+  }
+
+  static queueWrite(
+    accountId: string,
+    profileId: string,
+    input: ObservationInput
+  ): string {
     const queued: ObservationInput = {
       ...input,
       clientObservationId: input.clientObservationId ?? crypto.randomUUID(),
@@ -89,6 +200,9 @@ export class OfflineManager {
     const pending = this.getPendingWrites(accountId);
     const id = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     pending.push({ id, profileId, input: queued, createdAt: Date.now() });
+
+    // Throws if localStorage refuses the write, so the caller keeps the form
+    // instead of reporting a queued reading that was never persisted.
     writeJson(pendingKey(accountId), pending);
     return id;
   }
@@ -138,17 +252,25 @@ export class OfflineManager {
     for (const write of pendingWrites) {
       const profile = profiles.find((item) => item.id === write.profileId);
 
-      if (!profile || profile.role === 'viewer') {
-        this.blockPendingWrite(
-          accountId,
-          write.id,
-          profile ? 'You now have view-only access' : 'You no longer have access'
-        );
-        result.blocked += 1;
-        continue;
-      }
-
       try {
+        if (!profile || profile.role === 'viewer') {
+          const reason = profile
+            ? 'You now have view-only access'
+            : 'You no longer have access';
+          this.blockPendingWrite(accountId, write.id, reason);
+          try {
+            this.removeCachedObservation(
+              accountId,
+              write.profileId,
+              write.input.clientObservationId ?? null
+            );
+          } catch {
+            // The queued write is blocked; the local display copy is harmless.
+          }
+          result.blocked += 1;
+          continue;
+        }
+
         const { observation } = await api.createObservation(write.profileId, write.input);
         this.appendCachedObservation(accountId, write.profileId, observation);
         this.removePendingWrite(accountId, write.id);
@@ -159,11 +281,20 @@ export class OfflineManager {
           break;
         }
         if (error instanceof ApiError && [400, 403, 404].includes(error.status)) {
-          this.blockPendingWrite(accountId, write.id, error.message);
+          try {
+            this.blockPendingWrite(accountId, write.id, error.message);
+            this.removeCachedObservation(
+              accountId,
+              write.profileId,
+              write.input.clientObservationId ?? null
+            );
+          } catch {
+            // Keep the entry for the next attempt.
+          }
           result.blocked += 1;
           continue;
         }
-        // Network or server failure: keep the entry for the next reconnect.
+        // Network, server or storage failure: keep the entry for the next reconnect.
         result.failed += 1;
       }
     }
@@ -181,8 +312,9 @@ export class OfflineManager {
     input: ObservationInput
   ): Observation {
     const now = new Date().toISOString();
+    const clientId = input.clientObservationId ?? crypto.randomUUID();
     return {
-      id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+      id: `local_${clientId}`,
       profileId,
       authorAccountId: accountId,
       authorName: 'Waiting to sync',
@@ -196,7 +328,7 @@ export class OfflineManager {
       glucoseMealContext: input.glucoseMealContext ?? null,
       temperatureCelsius: input.temperatureCelsius ?? null,
       sleepQuality: input.sleepQuality ?? null,
-      clientObservationId: input.clientObservationId ?? null,
+      clientObservationId: clientId,
       createdAt: now,
       updatedAt: now,
     };

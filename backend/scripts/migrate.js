@@ -1,19 +1,32 @@
 const fs = require('fs');
 const path = require('path');
 const { Client } = require('pg');
+const config = require('../config');
+const { assertSafeResetTarget } = require('../lib/databaseSafety');
 
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'migrations');
 const MIGRATION_LOCK_KEY = 814723;
 
-async function runMigrations({ reset = false, connectionString = process.env.DATABASE_URL } = {}) {
+async function runMigrations({
+  reset = false,
+  connectionString = config.databaseUrl,
+} = {}) {
   if (!connectionString) {
     throw new Error('DATABASE_URL is not set');
   }
 
-  if (reset && process.env.NODE_ENV !== 'test' && process.env.ALLOW_DB_RESET !== '1') {
-    throw new Error('Refusing to reset a non-test database. Set ALLOW_DB_RESET=1 to allow it.');
+  if (reset) {
+    // Validate the destructive target before opening a connection or issuing
+    // any DDL. In tests this requires TEST_DATABASE_URL and rejects the app DB.
+    assertSafeResetTarget({
+      connectionString,
+      appUrl: config.appDatabaseUrl,
+      testUrl: config.testDatabaseUrl,
+      nodeEnv: config.nodeEnv,
+      allowNonTestReset: process.env.ALLOW_DB_RESET === '1',
+    });
   }
 
   const client = new Client({ connectionString });

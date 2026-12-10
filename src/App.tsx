@@ -11,7 +11,7 @@ import Settings from './pages/Settings';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 function AppShell() {
-  const { user, isLoading } = useAuth();
+  const { user, activeProfile, isLoading } = useAuth();
 
   if (isLoading) {
     return (
@@ -32,7 +32,14 @@ function AppShell() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
-          <Route path="/track-vitals" element={<TrackVitals />} />
+          <Route
+            path="/track-vitals"
+            element={
+              <TrackVitals
+                key={`${user.id}:${activeProfile?.id ?? 'no-profile'}`}
+              />
+            }
+          />
           <Route path="/reports" element={<Reports />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />

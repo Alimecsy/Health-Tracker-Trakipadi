@@ -1,6 +1,6 @@
 import { Observation, ObservationInput, PatientProfile } from '../types';
 import { api, ApiError } from './api';
-import { OfflineManager } from './offlineManager';
+import { OfflineManager, SyncResult } from './offlineManager';
 
 interface ReadingContext {
   accountId: string;
@@ -45,9 +45,19 @@ export const healthDataService = {
 
     try {
       const { observations } = await api.listObservations(context.profileId, range);
-      OfflineManager.cacheObservations(context.accountId, context.profileId, observations);
+      try {
+        OfflineManager.cacheObservations(context.accountId, context.profileId, observations);
+      } catch {
+        // A full device cache must not hide readings the server just returned.
+      }
       return observations;
     } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        // A successful sign-in can outlive a revoked membership. Drop the
+        // cached history and let the auth context remove the profile.
+        OfflineManager.notifyAccessRevoked(context.accountId, context.profileId);
+      }
+
       const offline = error instanceof ApiError && error.status === 0;
       if (offline) {
         return OfflineManager.getCachedObservations(
@@ -74,50 +84,60 @@ export const healthDataService = {
     };
 
     if (!OfflineManager.isOnline()) {
-      OfflineManager.queueWrite(context.accountId, context.profileId, queuedInput);
-      const pending = OfflineManager.asPendingObservation(
-        context.accountId,
-        context.profileId,
-        queuedInput
-      );
-      OfflineManager.appendCachedObservation(
-        context.accountId,
-        context.profileId,
-        pending
-      );
-      return pending;
+      return this.queueOffline(context, queuedInput);
     }
 
     try {
       const { observation } = await api.createObservation(context.profileId, queuedInput);
-      OfflineManager.appendCachedObservation(
-        context.accountId,
-        context.profileId,
-        observation
-      );
-      return observation;
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 0) {
-        OfflineManager.queueWrite(context.accountId, context.profileId, queuedInput);
-        const pending = OfflineManager.asPendingObservation(
-          context.accountId,
-          context.profileId,
-          queuedInput
-        );
+      try {
         OfflineManager.appendCachedObservation(
           context.accountId,
           context.profileId,
-          pending
+          observation
         );
-        return pending;
+      } catch {
+        // The server has the reading; the local cache is best effort.
+      }
+      return observation;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) {
+        return this.queueOffline(context, queuedInput);
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        OfflineManager.notifyAccessRevoked(context.accountId, context.profileId);
       }
       throw error;
     }
   },
 
+  queueOffline(context: ReadingContext, input: ObservationInput): Observation {
+    // The queue write is the durable save. If storage refuses it, the error
+    // propagates and the form keeps its values for a retry.
+    OfflineManager.queueWrite(context.accountId, context.profileId, input);
+
+    const pending = OfflineManager.asPendingObservation(
+      context.accountId,
+      context.profileId,
+      input
+    );
+
+    try {
+      OfflineManager.appendCachedObservation(
+        context.accountId,
+        context.profileId,
+        pending
+      );
+    } catch {
+      // The queued write is durable; the display cache is best effort.
+    }
+
+    return pending;
+  },
+
   /**
    * Re-read the account's current memberships before uploading anything queued.
-   * Returns the freshest profile list so the caller can update the UI.
+   * Returns the freshest profile list so the caller can update the UI even when
+   * the queue is empty or every membership has been revoked.
    */
   async syncPending(accountId: string): Promise<{
     profiles: PatientProfile[];
@@ -126,7 +146,19 @@ export const healthDataService = {
     blocked: number;
   }> {
     const { profiles } = await api.listProfiles();
-    const result = await OfflineManager.syncPendingWrites(accountId, profiles);
+
+    let result: SyncResult;
+    try {
+      result = await OfflineManager.syncPendingWrites(accountId, profiles);
+    } catch {
+      // A storage failure must not hide a successful membership refresh.
+      result = {
+        synced: 0,
+        failed: OfflineManager.getPendingCount(accountId),
+        blocked: 0,
+      };
+    }
+
     return { profiles, ...result };
   },
 

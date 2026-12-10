@@ -4,7 +4,7 @@ import { Button } from '../components/ui/Button';
 import { useAuth } from '../contexts/AuthContext';
 import { healthDataService } from '../services/healthData';
 import { toast } from 'react-hot-toast';
-import { ObservationInput } from '../types';
+import { ObservationInput, PatientProfile } from '../types';
 
 type Tab = 'bp' | 'glucose' | 'temperature' | 'sleep';
 
@@ -23,9 +23,18 @@ const MEAL_CONTEXTS = [
   { value: 'bedtime', label: 'Bedtime' },
 ];
 
-const TrackVitals: React.FC = () => {
+interface DraftProps {
+  accountId: string;
+  profile: PatientProfile;
+}
+
+/**
+ * The draft lives inside a component keyed by account + profile. Switching
+ * patient remounts this form, so one person's unfinished numbers can never be
+ * submitted against another person's profile.
+ */
+const TrackVitalsForm: React.FC<DraftProps> = ({ accountId, profile }) => {
   const navigate = useNavigate();
-  const { user, activeProfile } = useAuth();
   const [activeTab, setActiveTab] = useState<Tab>('bp');
   const [isLoading, setIsLoading] = useState(false);
   const [measuredAt, setMeasuredAt] = useState(localDateTimeValue(new Date()));
@@ -111,13 +120,7 @@ const TrackVitals: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    if (!user || !activeProfile) {
-      toast.error('Choose a patient profile first');
-      navigate('/');
-      return;
-    }
-
-    if (activeProfile.role === 'viewer') {
+    if (profile.role === 'viewer') {
       toast.error('You have view-only access to this profile');
       return;
     }
@@ -190,8 +193,8 @@ const TrackVitals: React.FC = () => {
 
     try {
       const observation = await healthDataService.addObservation(
-        { accountId: user.id, profileId: activeProfile.id },
-        activeProfile.role,
+        { accountId, profileId: profile.id },
+        profile.role,
         payload
       );
 
@@ -204,6 +207,7 @@ const TrackVitals: React.FC = () => {
       resetForm();
       navigate('/');
     } catch (error) {
+      // Keep every draft value in place so the carer can retry.
       toast.error(
         error instanceof Error ? error.message : 'Failed to save the reading'
       );
@@ -212,47 +216,10 @@ const TrackVitals: React.FC = () => {
     }
   };
 
-  if (!activeProfile) {
-    return (
-      <div className="p-4 text-center">
-        <h1 className="text-2xl font-bold text-gray-900 mb-4">No profile selected</h1>
-        <p className="text-gray-600 mb-4">Create or join a patient profile first.</p>
-        <Link
-          to="/"
-          className="inline-block bg-blue-600 text-white px-6 py-3 rounded-lg font-medium hover:bg-blue-700"
-        >
-          Go to Dashboard
-        </Link>
-      </div>
-    );
-  }
-
-  if (activeProfile.role === 'viewer') {
-    return (
-      <div className="p-4 max-w-md mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-4">
-          {activeProfile.displayName}
-        </h1>
-        <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 text-center">
-          <p className="text-gray-700">
-            You have view-only access to this profile, so new readings cannot be added
-            from this account.
-          </p>
-          <Link
-            to="/reports"
-            className="mt-4 inline-block bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700"
-          >
-            View reports
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="p-4 max-w-md mx-auto">
       <h1 className="text-2xl font-bold text-gray-900 mb-2">Track Vitals</h1>
-      <p className="text-gray-600 mb-6">Recording for {activeProfile.displayName}</p>
+      <p className="text-gray-600 mb-6">Recording for {profile.displayName}</p>
 
       <div className="flex border-b border-gray-200 mb-6 overflow-x-auto">
         {[
@@ -480,6 +447,59 @@ const TrackVitals: React.FC = () => {
         </Button>
       </div>
     </div>
+  );
+};
+
+const TrackVitals: React.FC = () => {
+  const { user, activeProfile } = useAuth();
+
+  if (!user) {
+    return null;
+  }
+
+  if (!activeProfile) {
+    return (
+      <div className="p-4 text-center">
+        <h1 className="text-2xl font-bold text-gray-900 mb-4">No profile selected</h1>
+        <p className="text-gray-600 mb-4">Create or join a patient profile first.</p>
+        <Link
+          to="/"
+          className="inline-block bg-blue-600 text-white px-6 py-3 rounded-lg font-medium hover:bg-blue-700"
+        >
+          Go to Dashboard
+        </Link>
+      </div>
+    );
+  }
+
+  if (activeProfile.role === 'viewer') {
+    return (
+      <div className="p-4 max-w-md mx-auto">
+        <h1 className="text-2xl font-bold text-gray-900 mb-4">
+          {activeProfile.displayName}
+        </h1>
+        <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 text-center">
+          <p className="text-gray-700">
+            You have view-only access to this profile, so new readings cannot be added
+            from this account.
+          </p>
+          <Link
+            to="/reports"
+            className="mt-4 inline-block bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700"
+          >
+            View reports
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <TrackVitalsForm
+      key={`${user.id}:${activeProfile.id}`}
+      accountId={user.id}
+      profile={activeProfile}
+    />
   );
 };
 

@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const request = require('supertest');
 const { Client } = require('pg');
 const app = require('../app');
+const config = require('../config');
 const { pool } = require('../db');
 const { runMigrations } = require('../scripts/migrate');
 const { seedFixtures, MARGARET_PROFILE_ID, TOM_PROFILE_ID } = require('../scripts/seedData');
@@ -85,7 +86,7 @@ test('a reading is stored in Postgres, not process memory', async () => {
   assert.equal(response.body.observation.authorAccountId, owner.user.id);
   assert.equal(response.body.observation.profileId, MARGARET_PROFILE_ID);
 
-  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  const client = new Client({ connectionString: config.databaseUrl });
   await client.connect();
   try {
     const { rows } = await client.query(
