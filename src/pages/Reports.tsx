@@ -29,18 +29,34 @@ function chartDate(measuredAt: string): string {
   return format(parseISO(measuredAt), 'MMM dd');
 }
 
+interface ReportSnapshot {
+  accountId: string;
+  profileId: string;
+  observations: Observation[];
+}
+
 const Reports: React.FC = () => {
   const { user, activeProfile } = useAuth();
   const [dateRange, setDateRange] = useState<RangeId>('week');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
-  const [observations, setObservations] = useState<Observation[]>([]);
+  const [reportSnapshot, setReportSnapshot] = useState<ReportSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || !activeProfile) {
-      setObservations([]);
+      setReportSnapshot(null);
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
+
+    if (dateRange === 'custom' && (!customStart || !customEnd)) {
+      // An unfinished range has no report. Clear the previous profile's
+      // charts instead of leaving them under the new heading.
+      setReportSnapshot(null);
+      setError(null);
       setIsLoading(false);
       return;
     }
@@ -49,10 +65,6 @@ const Reports: React.FC = () => {
     let endDate: string;
 
     if (dateRange === 'custom') {
-      if (!customStart || !customEnd) {
-        setIsLoading(false);
-        return;
-      }
       startDate = customStart;
       endDate = customEnd;
     } else {
@@ -66,6 +78,7 @@ const Reports: React.FC = () => {
     const fetchReadings = async () => {
       setIsLoading(true);
       setError(null);
+      setReportSnapshot(null);
 
       try {
         const fetched = await healthDataService.getObservations(
@@ -74,15 +87,18 @@ const Reports: React.FC = () => {
         );
 
         if (!cancelled) {
-          setObservations(
-            [...fetched].sort(
+          setReportSnapshot({
+            accountId: user.id,
+            profileId: activeProfile.id,
+            observations: [...fetched].sort(
               (left, right) =>
                 new Date(left.measuredAt).getTime() - new Date(right.measuredAt).getTime()
-            )
-          );
+            ),
+          });
         }
       } catch (err) {
         if (!cancelled) {
+          setReportSnapshot(null);
           setError(
             err instanceof Error ? err.message : 'Failed to load health reports'
           );
@@ -110,6 +126,15 @@ const Reports: React.FC = () => {
       </div>
     );
   }
+
+  const rangeIncomplete = dateRange === 'custom' && (!customStart || !customEnd);
+  const observations =
+    !rangeIncomplete &&
+    reportSnapshot &&
+    reportSnapshot.accountId === user.id &&
+    reportSnapshot.profileId === activeProfile.id
+      ? reportSnapshot.observations
+      : [];
 
   const bloodPressureData = observations
     .filter((observation) => observation.kind === 'blood_pressure')
@@ -203,7 +228,13 @@ const Reports: React.FC = () => {
         </div>
       )}
 
-      {!isLoading && !error && observations.length === 0 && (
+      {!isLoading && !error && rangeIncomplete && (
+        <div className="bg-gray-50 p-6 rounded-lg text-center text-gray-600">
+          Choose both a start and end date to view this report.
+        </div>
+      )}
+
+      {!isLoading && !error && !rangeIncomplete && observations.length === 0 && (
         <div className="bg-gray-50 p-6 rounded-lg text-center text-gray-600">
           No readings in this range.
         </div>

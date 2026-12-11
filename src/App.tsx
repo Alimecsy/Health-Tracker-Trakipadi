@@ -40,7 +40,14 @@ function AppShell() {
               />
             }
           />
-          <Route path="/reports" element={<Reports />} />
+          <Route
+            path="/reports"
+            element={
+              <Reports
+                key={`${user.id}:${activeProfile?.id ?? 'no-profile'}`}
+              />
+            }
+          />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
