@@ -1,187 +1,217 @@
-// services/api.ts
-import { UserVital } from '../types';
+import {
+  AuthUser,
+  Observation,
+  ObservationInput,
+  PatientProfile,
+  ProfileInvitation,
+  ProfileMember,
+  ProfileRole,
+  ReportRange,
+} from '../types';
 
-// Use Vite env variable if provided, otherwise fall back to local API
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
 
-// API service for backend communication
-export const api = {
-  // Authentication endpoints
-  login: async (email: string, password: string) => {
-    const response = await fetch(`${API_BASE_URL}/auth/login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ email, password }),
-    });
+const TOKEN_KEY = 'token';
+const USER_KEY = 'user';
 
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Login failed');
-    }
+export class ApiError extends Error {
+  status: number;
+  code?: string;
 
-    return response.json();
-  },
-
-  register: async (name: string, email: string, password: string) => {
-    const response = await fetch(`${API_BASE_URL}/auth/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ name, email, password }),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Registration failed');
-    }
-
-    return response.json();
-  },
-
-  logout: async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return { success: true };
-
-    try {
-      await fetch(`${API_BASE_URL}/auth/logout`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-    } catch (error) {
-      console.error('Logout error:', error);
-      // Even if API logout fails, clear local session
-    } finally {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-    }
-
-    return { success: true };
-  },
-
-  // Health data endpoints
-  getVitals: async (userId: string, startDate?: string, endDate?: string) => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('Authentication required');
-    }
-
-    let url = `${API_BASE_URL}/vitals/${userId}`;
-    const params = new URLSearchParams();
-    if (startDate) params.append('startDate', startDate);
-    if (endDate) params.append('endDate', endDate);
-
-    if (params.toString()) {
-      url += `?${params.toString()}`;
-    }
-
-    const response = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Failed to fetch vitals');
-    }
-
-    return response.json();
-  },
-
-  addVital: async (vitalData: Partial<UserVital>) => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('Authentication required');
-    }
-
-    const response = await fetch(`${API_BASE_URL}/vitals`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(vitalData),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Failed to add vital');
-    }
-
-    return response.json();
-  },
-
-  updateVital: async (id: string, vitalData: Partial<UserVital>) => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('Authentication required');
-    }
-
-    const response = await fetch(`${API_BASE_URL}/vitals/${id}`, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(vitalData),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Failed to update vital');
-    }
-
-    return response.json();
-  },
-
-  deleteVital: async (id: string) => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('Authentication required');
-    }
-
-    const response = await fetch(`${API_BASE_URL}/vitals/${id}`, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Failed to delete vital');
-    }
-
-    return response.json();
-  },
-
-  // Reports endpoint
-  getReport: async (userId: string, startDate: string, endDate: string) => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('Authentication required');
-    }
-
-    const response = await fetch(`${API_BASE_URL}/reports/${userId}?startDate=${startDate}&endDate=${endDate}`, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || 'Failed to fetch report');
-    }
-
-    return response.json();
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
   }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  auth?: boolean;
+}
+
+interface ReportResponse {
+  profile: { id: string; displayName: string };
+  role: ProfileRole;
+  range: ReportRange;
+  summary: {
+    total: number;
+    counts: Record<string, number>;
+    averages: Record<string, number | null>;
+  };
+  observations: Observation[];
+}
+
+function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+function clearExpiredSession() {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  window.dispatchEvent(new Event('auth:expired'));
+}
+
+async function request<T>(
+  path: string,
+  { method = 'GET', body, auth = true }: RequestOptions = {}
+): Promise<T> {
+  const token = auth ? getToken() : null;
+  const headers: Record<string, string> = {};
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the server. Check your connection.', 'network_error');
+  }
+
+  if (response.status === 401 && token) {
+    clearExpiredSession();
+  }
+
+  if (!response.ok) {
+    let message = 'Request failed';
+    let code: string | undefined;
+    try {
+      const payload = await response.json();
+      message = payload.message || message;
+      code = payload.code;
+    } catch {
+      // The server did not return JSON; keep the generic message.
+    }
+    throw new ApiError(response.status, message, code);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return response.json() as Promise<T>;
+}
+
+function observationQuery(range: {
+  startDate?: string;
+  endDate?: string;
+  kind?: string;
+}): string {
+  const params = new URLSearchParams();
+  if (range.startDate) params.set('startDate', range.startDate);
+  if (range.endDate) params.set('endDate', range.endDate);
+  if (range.kind) params.set('kind', range.kind);
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<{
+      token: string;
+      expiresAt: string;
+      user: AuthUser;
+      profiles: PatientProfile[];
+    }>('/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      auth: false,
+    }),
+
+  me: () => request<{ user: AuthUser; profiles: PatientProfile[] }>('/auth/me'),
+
+  logout: () => request<{ success: boolean }>('/auth/logout', { method: 'POST' }),
+
+  listProfiles: () => request<{ profiles: PatientProfile[] }>('/profiles'),
+
+  createProfile: (displayName: string) =>
+    request<{ profile: PatientProfile }>('/profiles', {
+      method: 'POST',
+      body: { displayName },
+    }),
+
+  listObservations: (
+    profileId: string,
+    range: { startDate?: string; endDate?: string; kind?: string } = {}
+  ) =>
+    request<{ observations: Observation[] }>(
+      `/profiles/${profileId}/observations${observationQuery(range)}`
+    ),
+
+  createObservation: (profileId: string, input: ObservationInput) =>
+    request<{ observation: Observation }>(`/profiles/${profileId}/observations`, {
+      method: 'POST',
+      body: input,
+    }),
+
+  updateObservation: (profileId: string, observationId: string, input: ObservationInput) =>
+    request<{ observation: Observation }>(
+      `/profiles/${profileId}/observations/${observationId}`,
+      { method: 'PUT', body: input }
+    ),
+
+  deleteObservation: (profileId: string, observationId: string) =>
+    request<void>(`/profiles/${profileId}/observations/${observationId}`, {
+      method: 'DELETE',
+    }),
+
+  getReport: (profileId: string, range: { startDate?: string; endDate?: string }) =>
+    request<ReportResponse>(
+      `/profiles/${profileId}/reports${observationQuery(range)}`
+    ),
+
+  listMembers: (profileId: string) =>
+    request<{ members: ProfileMember[] }>(`/profiles/${profileId}/members`),
+
+  inviteMember: (
+    profileId: string,
+    email: string,
+    role: Exclude<ProfileRole, 'owner'> = 'viewer'
+  ) =>
+    request<{ invitation: ProfileInvitation; token: string }>(
+      `/profiles/${profileId}/members/invitations`,
+      { method: 'POST', body: { email, role } }
+    ),
+
+  listInvitations: (profileId: string) =>
+    request<{ invitations: ProfileInvitation[] }>(
+      `/profiles/${profileId}/members/invitations`
+    ),
+
+  revokeInvitation: (profileId: string, invitationId: string) =>
+    request<void>(`/profiles/${profileId}/members/invitations/${invitationId}`, {
+      method: 'DELETE',
+    }),
+
+  updateMemberRole: (
+    profileId: string,
+    accountId: string,
+    role: Exclude<ProfileRole, 'owner'>
+  ) =>
+    request<{ member: ProfileMember }>(
+      `/profiles/${profileId}/members/${accountId}`,
+      { method: 'PATCH', body: { role } }
+    ),
+
+  removeMember: (profileId: string, accountId: string) =>
+    request<void>(`/profiles/${profileId}/members/${accountId}`, {
+      method: 'DELETE',
+    }),
+
+  acceptInvitation: (token: string) =>
+    request<{ profile: PatientProfile }>('/invitations/accept', {
+      method: 'POST',
+      body: { token },
+    }),
 };
