@@ -32,9 +32,12 @@ beforeEach(() => {
 describe('invitation acceptance', () => {
   it('joins the profile and clears the single-use code', async () => {
     mocks.acceptInvitation.mockResolvedValue({
-      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      displayName: 'Margaret Example',
-      role: 'viewer',
+      profile: {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Margaret Example',
+        role: 'viewer',
+      },
+      isMember: true,
     });
 
     render(<JoinProfileForm />);
@@ -52,6 +55,32 @@ describe('invitation acceptance', () => {
       await screen.findByText(/You now have access to Margaret Example/)
     ).toBeTruthy();
     expect((screen.getByLabelText('Invitation code') as HTMLInputElement).value).toBe('');
+  });
+
+  it('explains when access changed immediately after acceptance', async () => {
+    mocks.acceptInvitation.mockResolvedValue({
+      profile: {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Margaret Example',
+        role: 'viewer',
+      },
+      isMember: false,
+    });
+
+    render(<JoinProfileForm />);
+
+    fireEvent.change(screen.getByLabelText('Invitation code'), {
+      target: { value: VALID_CODE },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Join profile' }));
+
+    expect(
+      await screen.findByText(
+        /Your invitation was accepted, but access to Margaret Example changed/
+      )
+    ).toBeTruthy();
+    expect((screen.getByLabelText('Invitation code') as HTMLInputElement).value).toBe('');
+    expect(mocks.success).not.toHaveBeenCalled();
   });
 
   it('explains an expired invitation', async () => {

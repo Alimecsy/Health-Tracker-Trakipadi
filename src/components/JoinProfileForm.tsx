@@ -42,7 +42,10 @@ export const JoinProfileForm: React.FC<JoinProfileFormProps> = ({ className }) =
   const [token, setToken] = useState('');
   const [isJoining, setIsJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [joinedProfileName, setJoinedProfileName] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<{
+    profileName: string;
+    isMember: boolean;
+  } | null>(null);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -50,19 +53,24 @@ export const JoinProfileForm: React.FC<JoinProfileFormProps> = ({ className }) =
 
     if (code.length < 16) {
       setError('That invitation code looks incomplete. Check the code and try again.');
-      setJoinedProfileName(null);
+      setOutcome(null);
       return;
     }
 
     setIsJoining(true);
     setError(null);
-    setJoinedProfileName(null);
+    setOutcome(null);
 
     try {
-      const profile = await acceptInvitation(code);
+      const result = await acceptInvitation(code);
       setToken('');
-      setJoinedProfileName(profile.displayName);
-      toast.success(`You can now see ${profile.displayName}`);
+      setOutcome({
+        profileName: result.profile.displayName,
+        isMember: result.isMember,
+      });
+      if (result.isMember) {
+        toast.success(`You can now see ${result.profile.displayName}`);
+      }
     } catch (err) {
       setError(invitationErrorMessage(err));
     } finally {
@@ -86,7 +94,7 @@ export const JoinProfileForm: React.FC<JoinProfileFormProps> = ({ className }) =
           onChange={(event) => {
             setToken(event.target.value);
             setError(null);
-            setJoinedProfileName(null);
+            setOutcome(null);
           }}
           placeholder="Paste the single-use code"
           autoComplete="off"
@@ -101,10 +109,17 @@ export const JoinProfileForm: React.FC<JoinProfileFormProps> = ({ className }) =
         </p>
       )}
 
-      {joinedProfileName && (
+      {outcome?.isMember && (
         <p role="status" className="mt-2 text-sm text-emerald-700">
-          You now have access to {joinedProfileName}. Use the profile switcher to move
+          You now have access to {outcome.profileName}. Use the profile switcher to move
           between patient profiles.
+        </p>
+      )}
+
+      {outcome && !outcome.isMember && (
+        <p role="status" className="mt-2 text-sm text-amber-700">
+          Your invitation was accepted, but access to {outcome.profileName} changed
+          before it could be opened. Ask the profile owner for a new invitation.
         </p>
       )}
 

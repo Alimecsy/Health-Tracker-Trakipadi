@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { JoinProfileForm } from '../components/JoinProfileForm';
@@ -68,16 +68,32 @@ const Settings: React.FC = () => {
   const profileId = activeProfile?.id ?? null;
   const isOwner = activeProfile?.role === 'owner';
 
+  // Async controls must only apply their result to the account/profile that
+  // started them. The ref is refreshed on every render so a response that
+  // arrives after a profile switch cannot repopulate the new screen.
+  const requestScopeRef = useRef({
+    accountId: user?.id ?? null,
+    profileId,
+  });
+  requestScopeRef.current = { accountId: user?.id ?? null, profileId };
+
+  const isCurrentScope = (scope: { accountId: string; profileId: string }) =>
+    requestScopeRef.current.accountId === scope.accountId &&
+    requestScopeRef.current.profileId === scope.profileId;
+
   // A one-time code belongs to the profile it was issued for. Clear it (and any
   // half-finished controls) when the owner switches profile or loses the owner
-  // role, so another patient's access screen is never shown.
+  // role, so another patient's access screen is never shown. A fresh profile
+  // always starts with the safest invitation role.
   useEffect(() => {
     setInviteEmail('');
+    setInviteRole('viewer');
     setInviteError(null);
     setIssuedInvitation(null);
+    setIsInviting(false);
     setBusyAccountId(null);
     setBusyInvitationId(null);
-  }, [profileId, isOwner]);
+  }, [user?.id, profileId, isOwner]);
 
   useEffect(() => {
     if (!profileId || !isOwner) {
@@ -136,8 +152,9 @@ const Settings: React.FC = () => {
 
   const handleInvite = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!profileId) return;
+    if (!profileId || !user) return;
 
+    const scope = { accountId: user.id, profileId };
     const email = inviteEmail.trim();
     if (!email) {
       setInviteError('Enter the email address of the person you want to invite.');
@@ -150,6 +167,8 @@ const Settings: React.FC = () => {
 
     try {
       const { invitation, token } = await api.inviteMember(profileId, email, inviteRole);
+      if (!isCurrentScope(scope)) return;
+
       setIssuedInvitation({
         token,
         email: invitation.email,
@@ -157,39 +176,48 @@ const Settings: React.FC = () => {
         expiresAt: invitation.expiresAt,
       });
       setInviteEmail('');
+      setInviteRole('viewer');
       toast.success('Invitation created');
       reloadAccess();
     } catch (error) {
+      if (!isCurrentScope(scope)) return;
       setInviteError(errorMessage(error, 'Could not create the invitation'));
     } finally {
-      setIsInviting(false);
+      if (isCurrentScope(scope)) setIsInviting(false);
     }
   };
 
   const handleCancelInvitation = async (invitation: ProfileInvitation) => {
-    if (!profileId) return;
+    if (!profileId || !user) return;
 
+    const scope = { accountId: user.id, profileId };
     setBusyInvitationId(invitation.id);
     try {
       await api.revokeInvitation(profileId, invitation.id);
+      if (!isCurrentScope(scope)) return;
+
       if (issuedInvitation?.email === invitation.email) {
         setIssuedInvitation(null);
       }
       toast.success('Invitation cancelled');
       reloadAccess();
     } catch (error) {
+      if (!isCurrentScope(scope)) return;
       toast.error(errorMessage(error, 'Could not cancel the invitation'));
     } finally {
-      setBusyInvitationId(null);
+      if (isCurrentScope(scope)) setBusyInvitationId(null);
     }
   };
 
   const handleRoleChange = async (member: ProfileMember, role: AssignableRole) => {
-    if (!profileId || member.role === role) return;
+    if (!profileId || !user || member.role === role) return;
 
+    const scope = { accountId: user.id, profileId };
     setBusyAccountId(member.accountId);
     try {
       await api.updateMemberRole(profileId, member.accountId, role);
+      if (!isCurrentScope(scope)) return;
+
       setMembers((current) =>
         current.map((item) =>
           item.accountId === member.accountId ? { ...item, role } : item
@@ -197,14 +225,15 @@ const Settings: React.FC = () => {
       );
       toast.success(`${member.name} is now a ${roleLabels[role].toLowerCase()}`);
     } catch (error) {
+      if (!isCurrentScope(scope)) return;
       toast.error(errorMessage(error, 'Could not change this role'));
     } finally {
-      setBusyAccountId(null);
+      if (isCurrentScope(scope)) setBusyAccountId(null);
     }
   };
 
   const handleRemoveMember = async (member: ProfileMember) => {
-    if (!profileId) return;
+    if (!profileId || !user) return;
     if (
       !window.confirm(
         `Remove ${member.name}'s access to ${activeProfile?.displayName}? Their login will stay active.`
@@ -213,31 +242,38 @@ const Settings: React.FC = () => {
       return;
     }
 
+    const scope = { accountId: user.id, profileId };
     setBusyAccountId(member.accountId);
     try {
       await api.removeMember(profileId, member.accountId);
+      if (!isCurrentScope(scope)) return;
+
       setMembers((current) =>
         current.filter((item) => item.accountId !== member.accountId)
       );
       toast.success(`${member.name}'s access was removed`);
       reloadAccess();
     } catch (error) {
+      if (!isCurrentScope(scope)) return;
       toast.error(errorMessage(error, 'Could not remove this member'));
     } finally {
-      setBusyAccountId(null);
+      if (isCurrentScope(scope)) setBusyAccountId(null);
     }
   };
 
   const handleCopyToken = async () => {
-    if (!issuedInvitation) return;
+    if (!issuedInvitation || !user || !profileId) return;
 
+    const scope = { accountId: user.id, profileId };
     try {
       if (!navigator.clipboard?.writeText) {
         throw new Error('Clipboard is not available');
       }
       await navigator.clipboard.writeText(issuedInvitation.token);
+      if (!isCurrentScope(scope)) return;
       toast.success('Invitation code copied');
     } catch {
+      if (!isCurrentScope(scope)) return;
       toast.error('Could not copy the code. Select it and copy it manually.');
     }
   };

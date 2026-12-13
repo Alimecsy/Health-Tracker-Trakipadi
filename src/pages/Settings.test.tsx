@@ -253,6 +253,175 @@ describe('profile access management', () => {
     expect(
       (screen.getByLabelText('Invited email address') as HTMLInputElement).value
     ).toBe('');
+    expect(
+      (screen.getByLabelText('Invitation role') as HTMLSelectElement).value
+    ).toBe('viewer');
+  });
+
+  it('ignores an invitation that resolves after switching to another owned profile', async () => {
+    let resolveInvite!: (value: {
+      invitation: ProfileInvitation;
+      token: string;
+    }) => void;
+
+    mocks.inviteMember.mockReturnValue(
+      new Promise((resolve) => {
+        resolveInvite = resolve;
+      })
+    );
+    mocks.listMembers.mockImplementation((profileId: string) =>
+      Promise.resolve({
+        members:
+          profileId === SECOND_PROFILE.id
+            ? [OWNER_MEMBER, RECORDER_MEMBER]
+            : [OWNER_MEMBER, VIEWER_MEMBER],
+      })
+    );
+
+    const { rerender } = render(<Settings />);
+    expect(await screen.findByText('Ben Viewer')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Invited email address'), {
+      target: { value: 'late@example.test' },
+    });
+    fireEvent.change(screen.getByLabelText('Invitation role'), {
+      target: { value: 'recorder' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create invitation' }));
+
+    // Switch while A's invitation request is still in flight.
+    setProfile(SECOND_PROFILE);
+    rerender(<Settings />);
+
+    expect(await screen.findByText('Chidi Recorder')).toBeTruthy();
+    expect(screen.queryByText('Ben Viewer')).toBeNull();
+    expect(
+      (screen.getByLabelText('Invitation role') as HTMLSelectElement).value
+    ).toBe('viewer');
+    expect(
+      screen
+        .getByRole('button', { name: 'Create invitation' })
+        .hasAttribute('disabled')
+    ).toBe(false);
+
+    await act(async () => {
+      resolveInvite({
+        invitation: {
+          ...INVITATION,
+          email: 'late@example.test',
+          role: 'recorder',
+        },
+        token: 'late-invitation-token-from-profile-a',
+      });
+    });
+
+    // Profile B keeps its own members, controls and safest default role.
+    expect(screen.queryByTestId('invitation-token')).toBeNull();
+    expect(screen.getByText('Chidi Recorder')).toBeTruthy();
+    expect(screen.queryByText('Ben Viewer')).toBeNull();
+    expect(
+      (screen.getByLabelText('Invitation role') as HTMLSelectElement).value
+    ).toBe('viewer');
+
+    fireEvent.change(screen.getByLabelText('Role for Chidi Recorder'), {
+      target: { value: 'viewer' },
+    });
+
+    await waitFor(() =>
+      expect(mocks.updateMemberRole).toHaveBeenCalledWith(
+        SECOND_PROFILE.id,
+        RECORDER_MEMBER.accountId,
+        'viewer'
+      )
+    );
+  });
+
+  it('does not apply a previous profile role change to the current member list', async () => {
+    let resolveRoleChange!: (value: { member: ProfileMember }) => void;
+
+    mocks.listMembers.mockImplementation((profileId: string) =>
+      Promise.resolve({
+        members:
+          profileId === SECOND_PROFILE.id
+            ? [OWNER_MEMBER, VIEWER_MEMBER, RECORDER_MEMBER]
+            : [OWNER_MEMBER, VIEWER_MEMBER],
+      })
+    );
+    mocks.updateMemberRole.mockReturnValue(
+      new Promise((resolve) => {
+        resolveRoleChange = resolve;
+      })
+    );
+
+    const { rerender } = render(<Settings />);
+    expect(await screen.findByText('Ben Viewer')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Role for Ben Viewer'), {
+      target: { value: 'recorder' },
+    });
+
+    setProfile(SECOND_PROFILE);
+    rerender(<Settings />);
+
+    expect(await screen.findByText('Chidi Recorder')).toBeTruthy();
+    expect(
+      (screen.getByLabelText('Role for Ben Viewer') as HTMLSelectElement).value
+    ).toBe('viewer');
+
+    await act(async () => {
+      resolveRoleChange({ member: { ...VIEWER_MEMBER, role: 'recorder' } });
+    });
+
+    // The late result belonged to profile A and must not upgrade Ben on B.
+    expect(
+      (screen.getByLabelText('Role for Ben Viewer') as HTMLSelectElement).value
+    ).toBe('viewer');
+    expect(screen.getByText('Chidi Recorder')).toBeTruthy();
+  });
+
+  it('does not remove a member from the current profile when an older removal resolves', async () => {
+    let resolveRemoval!: () => void;
+
+    mocks.listMembers.mockImplementation((profileId: string) =>
+      Promise.resolve({
+        members:
+          profileId === SECOND_PROFILE.id
+            ? [OWNER_MEMBER, VIEWER_MEMBER]
+            : [OWNER_MEMBER, VIEWER_MEMBER],
+      })
+    );
+    mocks.removeMember.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveRemoval = resolve;
+      })
+    );
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { rerender } = render(<Settings />);
+    expect(await screen.findByText('Ben Viewer')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Ben Viewer' }));
+    expect(confirm).toHaveBeenCalled();
+
+    setProfile(SECOND_PROFILE);
+    rerender(<Settings />);
+
+    expect(await screen.findByText('Ben Viewer')).toBeTruthy();
+    const callsBefore = mocks.listMembers.mock.calls.filter(
+      ([profileId]) => profileId === SECOND_PROFILE.id
+    ).length;
+
+    await act(async () => {
+      resolveRemoval();
+    });
+
+    // The old removal must neither delete Ben from B nor trigger a reload of B.
+    expect(screen.getByText('Ben Viewer')).toBeTruthy();
+    expect(
+      mocks.listMembers.mock.calls.filter(
+        ([profileId]) => profileId === SECOND_PROFILE.id
+      ).length
+    ).toBe(callsBefore);
   });
 
   it('shows viewers a read-only explanation without owner controls', async () => {

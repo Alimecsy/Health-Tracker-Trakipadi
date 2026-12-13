@@ -15,6 +15,12 @@ const TOKEN_KEY = 'token';
 const USER_KEY = 'user';
 const activeProfileKey = (accountId: string) => `activeProfile:${accountId}`;
 
+export interface InvitationAcceptance {
+  profile: PatientProfile;
+  /** False when a successful post-acceptance refresh no longer includes the profile. */
+  isMember: boolean;
+}
+
 interface AuthContextType {
   user: AuthUser | null;
   profiles: PatientProfile[];
@@ -25,7 +31,7 @@ interface AuthContextType {
   setActiveProfile: (profileId: string) => void;
   refreshProfiles: () => Promise<PatientProfile[]>;
   createProfile: (displayName: string) => Promise<PatientProfile>;
-  acceptInvitation: (token: string) => Promise<PatientProfile>;
+  acceptInvitation: (token: string) => Promise<InvitationAcceptance>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -244,35 +250,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const acceptInvitation = useCallback(
-    async (token: string): Promise<PatientProfile> => {
+    async (token: string): Promise<InvitationAcceptance> => {
       const { profile } = await api.acceptInvitation(token);
 
-      // The invitation is already consumed, so the joined profile must remain
-      // visible even if the follow-up profile refresh fails.
       let nextProfiles: PatientProfile[];
+      let isMember: boolean;
+
       try {
+        // A successful server list is authoritative. The owner may have
+        // removed access between acceptance and this refresh, so do not put
+        // the joined profile back into a list that deliberately omits it.
         const { profiles: freshProfiles } = await api.listProfiles();
         nextProfiles = freshProfiles;
+        isMember = freshProfiles.some((item) => item.id === profile.id);
       } catch {
+        // Only a transient refresh failure falls back to the acceptance
+        // result. The invitation is already consumed, so keep it visible.
         nextProfiles = [
           ...profiles.filter((item) => item.id !== profile.id),
           profile,
         ];
-      }
-
-      if (!nextProfiles.some((item) => item.id === profile.id)) {
-        nextProfiles = [...nextProfiles, profile];
+        isMember = true;
       }
 
       if (user) {
         keepOnlyCurrentProfiles(user.id, nextProfiles);
-        localStorage.setItem(activeProfileKey(user.id), profile.id);
+        if (isMember) localStorage.setItem(activeProfileKey(user.id), profile.id);
       }
 
       setProfiles(nextProfiles);
-      setActiveProfileId(profile.id);
+      setActiveProfileId((current) => {
+        if (isMember) return profile.id;
+        return user ? pickActiveProfileId(user.id, nextProfiles, current) : null;
+      });
 
-      return profile;
+      return { profile, isMember };
     },
     [profiles, user]
   );

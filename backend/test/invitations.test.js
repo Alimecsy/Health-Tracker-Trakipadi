@@ -7,18 +7,20 @@ const { pool } = require('../db');
 const { runMigrations } = require('../scripts/migrate');
 const { seedFixtures, MARGARET_PROFILE_ID, TOM_PROFILE_ID } = require('../scripts/seedData');
 const { hashToken } = require('../lib/auth');
+const { provisionInvitedAccount } = require('../lib/provisioning');
 
 const PASSWORD = process.env.SEED_PASSWORD;
+const PROVISIONED_PASSWORD = 'provisioned-test-password';
 
 let owner;
 let viewer;
 let recorder;
 let outsider;
 
-async function login(email) {
+async function login(email, password = PASSWORD) {
   const response = await request(app)
     .post('/api/auth/login')
-    .send({ email, password: PASSWORD });
+    .send({ email, password });
 
   assert.equal(response.status, 200, `login failed for ${email}`);
   return response.body;
@@ -167,6 +169,65 @@ test('an owner invites two viewers and a recorder to one profile', async () => {
   assert.equal(roles['viewer@example.test'], 'viewer');
   assert.equal(roles['outsider@example.test'], 'viewer');
   assert.equal(roles['recorder@example.test'], 'recorder');
+});
+
+test('an operator can provision a previously unknown invitee who joins as Viewer only', async () => {
+  const email = 'new.carer@example.test';
+  const profile = await createProfile('New Invitee Example');
+  const invitation = await invite(profile.id, email, 'viewer');
+
+  // The owner-shared code alone is not enough, and provisioning requires the
+  // operator's explicit confirmation that the recipient owns the inbox.
+  await assert.rejects(
+    provisionInvitedAccount({
+      email,
+      name: 'New Carer',
+      password: PROVISIONED_PASSWORD,
+      operatorVerifiedEmail: false,
+    }),
+    /independently verify/
+  );
+
+  await assert.rejects(
+    provisionInvitedAccount({
+      email: 'not.invited@example.test',
+      name: 'Uninvited Person',
+      password: PROVISIONED_PASSWORD,
+      operatorVerifiedEmail: true,
+    }),
+    /outstanding invitation/
+  );
+
+  const uninvited = await pool.query(
+    'SELECT 1 FROM accounts WHERE email = $1',
+    ['not.invited@example.test']
+  );
+  assert.equal(uninvited.rowCount, 0, 'no account is created without an invitation');
+
+  const provisioned = await provisionInvitedAccount({
+    email,
+    name: 'New Carer',
+    password: PROVISIONED_PASSWORD,
+    operatorVerifiedEmail: true,
+  });
+
+  assert.equal(provisioned.account.email, email);
+  assert.equal(provisioned.invitationCount, 1);
+
+  // The new identity exists but starts with no patient profile of its own.
+  const session = await login(email, PROVISIONED_PASSWORD);
+  assert.deepEqual(await profilesFor(session), []);
+
+  const joined = await accept(invitation.token, session);
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.equal(joined.body.profile.id, profile.id);
+  assert.equal(joined.body.profile.role, 'viewer');
+
+  // After acceptance the invited profile is the account's only membership.
+  const profiles = await profilesFor(session);
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].id, profile.id);
+  assert.equal(profiles[0].role, 'viewer');
 });
 
 test('a viewer with a private profile keeps both memberships separate', async () => {
