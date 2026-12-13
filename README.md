@@ -33,6 +33,20 @@ Roles:
 
 Membership is checked on every request, so revoking a member takes effect on their next request even if their login session remains valid.
 
+## Inviting and managing access
+
+The profile owner manages access from **Settings**:
+
+- Invite a person by email and choose the default **Viewer** role or **Recorder**.
+- The one-time invitation code is displayed once so the owner can pass it on directly. Email delivery is not enabled in the pilot.
+- Cancel an outstanding invitation, change a member between viewer and recorder, or remove a member. Removing access leaves that person's login intact.
+- An expired invitation is replaced when the owner invites the same email again; the old code stays unusable.
+
+Invitations are single-use, expire after seven days and only work for the invited email address. Acceptance requires the signed-in account email to match. A person can accept an invitation even if they already own or belong to another profile; the profile switcher keeps the memberships separate. After joining, the new profile becomes active.
+
+Viewers and recorders see their current role and a read-only explanation in Settings, but no member or invitation controls. If access is revoked or a role is downgraded while a session is open, the client re-reads memberships, clears the affected profile's cached readings and returns to a valid profile.
+
+
 ## Setup
 
 ### 1. Database
@@ -110,7 +124,7 @@ The test configuration is deliberately separate from the app configuration:
 - The test database name must clearly identify it as disposable (for example `health_tracker_test`).
 - Startup aborts before any destructive SQL if `TEST_DATABASE_URL` is missing, points at the app database, or does not match the reset target.
 
-The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, invitations, revocation and repeatable setup from a clean database. The configuration guard itself has a non-destructive test in `backend/test/config-safety.test.js`.
+The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, the complete invitation workflow, revocation and repeatable setup from a clean database. Invitation coverage includes multiple members on one profile, a viewer who keeps a private profile, recorder author identity and self-correction, owner correction, promotion and downgrade, removal, cancellation, duplicate acceptance, expiry, replacement of an expired code, forwarded codes and owner-only endpoints. The configuration guard itself has a non-destructive test in `backend/test/config-safety.test.js`.
 
 `npm run db:reset` refuses to drop a non-test database unless `ALLOW_DB_RESET=1` is set. Never point `.env.test` at a database holding real data.
 
@@ -120,7 +134,7 @@ Frontend regression tests run from the repository root:
 npm test
 ```
 
-They cover profile-bound drafts, durable offline saves, revoked-membership cleanup and pending/confirmed reconciliation.
+They cover profile-bound drafts, durable offline saves, membership refresh, invitation acceptance (including forwarded and expired codes), owner invitation/member controls, viewer read-only Settings, revoked-membership cleanup and pending/confirmed reconciliation.
 
 ## API summary
 

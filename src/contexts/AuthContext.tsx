@@ -25,6 +25,7 @@ interface AuthContextType {
   setActiveProfile: (profileId: string) => void;
   refreshProfiles: () => Promise<PatientProfile[]>;
   createProfile: (displayName: string) => Promise<PatientProfile>;
+  acceptInvitation: (token: string) => Promise<PatientProfile>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -155,6 +156,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return freshProfiles;
   }, [user]);
 
+  // A downgrade does not revoke the session, but it does change what the
+  // screen may show. Re-read memberships whenever the API reports that the
+  // current role is no longer sufficient.
+  useEffect(() => {
+    const handlePermissionsChanged = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ accountId: string; profileId: string }>
+      ).detail;
+      if (!detail || !user || detail.accountId !== user.id) return;
+
+      void refreshProfiles().catch(() => {
+        // Keep the last known role until the next successful refresh.
+      });
+    };
+
+    window.addEventListener('profile:permissions-changed', handlePermissionsChanged);
+    return () =>
+      window.removeEventListener('profile:permissions-changed', handlePermissionsChanged);
+  }, [user, refreshProfiles]);
+
   // Apply every successful membership refresh, even when the queue is empty.
   // Uploading queued readings happens only after re-reading current roles.
   useEffect(() => {
@@ -222,6 +243,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setActiveProfileId(profile.id);
   };
 
+  const acceptInvitation = useCallback(
+    async (token: string): Promise<PatientProfile> => {
+      const { profile } = await api.acceptInvitation(token);
+
+      // The invitation is already consumed, so the joined profile must remain
+      // visible even if the follow-up profile refresh fails.
+      let nextProfiles: PatientProfile[];
+      try {
+        const { profiles: freshProfiles } = await api.listProfiles();
+        nextProfiles = freshProfiles;
+      } catch {
+        nextProfiles = [
+          ...profiles.filter((item) => item.id !== profile.id),
+          profile,
+        ];
+      }
+
+      if (!nextProfiles.some((item) => item.id === profile.id)) {
+        nextProfiles = [...nextProfiles, profile];
+      }
+
+      if (user) {
+        keepOnlyCurrentProfiles(user.id, nextProfiles);
+        localStorage.setItem(activeProfileKey(user.id), profile.id);
+      }
+
+      setProfiles(nextProfiles);
+      setActiveProfileId(profile.id);
+
+      return profile;
+    },
+    [profiles, user]
+  );
+
   const createProfile = async (displayName: string): Promise<PatientProfile> => {
     const { profile } = await api.createProfile(displayName);
 
@@ -247,6 +302,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setActiveProfile,
     refreshProfiles,
     createProfile,
+    acceptInvitation,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

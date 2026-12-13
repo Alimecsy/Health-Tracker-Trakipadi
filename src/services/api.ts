@@ -44,6 +44,9 @@ interface ReportResponse {
   observations: Observation[];
 }
 
+const PROFILE_PATH =
+  /^\/profiles\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\/|$)/i;
+
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -52,6 +55,40 @@ function clearExpiredSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
   window.dispatchEvent(new Event('auth:expired'));
+}
+
+function currentAccountId(): string | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    if (!raw) return null;
+    const user = JSON.parse(raw) as { id?: unknown };
+    return typeof user.id === 'string' ? user.id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Access can change while a session is still valid. A profile-scoped 404 means
+ * the membership is gone; a 403 means the current role no longer allows the
+ * action. Tell the auth context so it re-reads memberships and clears any
+ * screens or cached readings that are no longer valid.
+ */
+function notifyProfileAccessChange(
+  eventName: 'profile:access-revoked' | 'profile:permissions-changed',
+  path: string
+) {
+  if (typeof window === 'undefined') return;
+
+  const accountId = currentAccountId();
+  const match = PROFILE_PATH.exec(path);
+  if (!accountId || !match) return;
+
+  window.dispatchEvent(
+    new CustomEvent(eventName, {
+      detail: { accountId, profileId: match[1] },
+    })
+  );
 }
 
 async function request<T>(
@@ -93,6 +130,13 @@ async function request<T>(
     } catch {
       // The server did not return JSON; keep the generic message.
     }
+
+    if (response.status === 404 && code === 'profile_not_found') {
+      notifyProfileAccessChange('profile:access-revoked', path);
+    } else if (response.status === 403) {
+      notifyProfileAccessChange('profile:permissions-changed', path);
+    }
+
     throw new ApiError(response.status, message, code);
   }
 
