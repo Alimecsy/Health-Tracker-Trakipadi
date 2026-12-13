@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, FileText, Loader2, UserPlus } from 'lucide-react';
 import { VitalCard } from '../components/VitalCard';
+import { JoinProfileForm } from '../components/JoinProfileForm';
 import { useAuth } from '../contexts/AuthContext';
-import { api, ApiError } from '../services/api';
 import { healthDataService } from '../services/healthData';
 import { Observation } from '../types';
 import { toast } from 'react-hot-toast';
@@ -58,14 +58,12 @@ function weekDays(): Date[] {
 }
 
 const Dashboard: React.FC = () => {
-  const { user, profiles, activeProfile, createProfile, refreshProfiles } = useAuth();
+  const { user, profiles, activeProfile, createProfile } = useAuth();
   const [observations, setObservations] = useState<Observation[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [profileName, setProfileName] = useState('');
-  const [inviteToken, setInviteToken] = useState('');
-  const [isJoining, setIsJoining] = useState(false);
 
   useEffect(() => {
     if (!user || !activeProfile) {
@@ -125,25 +123,6 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  const handleAcceptInvitation = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!inviteToken.trim()) return;
-
-    setIsJoining(true);
-    try {
-      const { profile } = await api.acceptInvitation(inviteToken.trim());
-      await refreshProfiles();
-      setInviteToken('');
-      toast.success(`You can now see ${profile.displayName}`);
-    } catch (err) {
-      toast.error(
-        err instanceof ApiError ? err.message : 'Could not accept the invitation'
-      );
-    } finally {
-      setIsJoining(false);
-    }
-  };
-
   if (!user) return null;
 
   if (!activeProfile) {
@@ -192,23 +171,7 @@ const Dashboard: React.FC = () => {
           <p className="text-sm text-gray-600 mb-4">
             Use the single-use code the profile owner gave you.
           </p>
-          <form onSubmit={handleAcceptInvitation} className="space-y-3">
-            <input
-              type="text"
-              value={inviteToken}
-              onChange={(event) => setInviteToken(event.target.value)}
-              placeholder="Invitation code"
-              className="w-full p-3 border border-gray-300 rounded-lg"
-              required
-            />
-            <button
-              type="submit"
-              disabled={isJoining}
-              className="w-full bg-blue-600 text-white px-4 py-3 rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50"
-            >
-              {isJoining ? 'Joining...' : 'Join profile'}
-            </button>
-          </form>
+          <JoinProfileForm />
         </div>
       </div>
     );

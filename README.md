@@ -4,7 +4,7 @@ A home health tracker for one older adult and the people trusted to help record 
 
 ## Stage 1 scope
 
-- Normal account sign-in, with server-side sessions and no self-registration.
+- Normal account sign-in, with server-side sessions and no self-registration. First-time invitees are provisioned by the pilot operator after independent email verification.
 - A patient profile is separate from the login account.
 - Profile membership controls access: `owner`, `recorder` or `viewer`.
 - Every reading records the patient profile, the author account and the measurement time.
@@ -32,6 +32,42 @@ Roles:
 - **Viewer** can read readings and reports only.
 
 Membership is checked on every request, so revoking a member takes effect on their next request even if their login session remains valid.
+
+## Inviting and managing access
+
+The profile owner manages access from **Settings**:
+
+- Invite a person by email and choose the default **Viewer** role or **Recorder**.
+- The one-time invitation code is displayed once so the owner can pass it on directly. Email delivery is not enabled in the pilot.
+- Cancel an outstanding invitation, change a member between viewer and recorder, or remove a member. Removing access leaves that person's login intact.
+- An expired invitation is replaced when the owner invites the same email again; the old code stays unusable.
+
+Invitations are single-use, expire after seven days and only work for the invited email address. Acceptance requires the signed-in account email to match. A person can accept an invitation even if they already own or belong to another profile; the profile switcher keeps the memberships separate. After joining, the new profile becomes active.
+
+Viewers and recorders see their current role and a read-only explanation in Settings, but no member or invitation controls. If access is revoked or a role is downgraded while a session is open, the client re-reads memberships, clears the affected profile's cached readings and returns to a valid profile.
+
+If the owner removes access between invitation acceptance and the follow-up membership refresh, the successful refresh wins: the joined profile is not re-added, cached readings for it are purged, a remaining valid profile is selected (or none), and the join form explains that access changed. Only a transient refresh failure keeps the accepted profile visible.
+
+## First-time invitees
+
+The pilot has no self-registration. An owner can invite any email address, but a new identity is created only by the pilot operator after independent email verification:
+
+1. The owner creates the invitation in Settings and shares the single-use code through the agreed channel.
+2. Before provisioning, the operator independently confirms that the recipient controls the invited email address, for example through a reply from that mailbox or an agreed video call. **The owner-shared invitation code is not proof of email ownership.**
+3. From `backend`, with an outstanding invitation for that exact address:
+
+   ```bash
+   PROVISION_PASSWORD='<unique temporary password, at least 12 characters>' \
+     npm run provision:account -- \
+     --email new@example.test \
+     --name "New Person" \
+     --confirm-email-verified
+   ```
+
+   The command refuses an email with no usable invitation, an existing account, or a missing `--confirm-email-verified` attestation. It creates a verified login only: no patient profile, no membership. It never prints the password.
+4. Share the password with the verified recipient through a separate secure channel. They sign in, accept the owner's invitation, and start with only the shared profile as Viewer or Recorder.
+
+The operator's `--confirm-email-verified` attestation is the independent verification step; the owner cannot provision an account by sharing an invitation code.
 
 ## Setup
 
@@ -110,7 +146,7 @@ The test configuration is deliberately separate from the app configuration:
 - The test database name must clearly identify it as disposable (for example `health_tracker_test`).
 - Startup aborts before any destructive SQL if `TEST_DATABASE_URL` is missing, points at the app database, or does not match the reset target.
 
-The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, invitations, revocation and repeatable setup from a clean database. The configuration guard itself has a non-destructive test in `backend/test/config-safety.test.js`.
+The suite resets that test database before running, then covers sign-in, persistence in Postgres, two-account isolation, viewer/recorder/owner permissions, the complete invitation workflow, revocation and repeatable setup from a clean database. Invitation coverage includes multiple members on one profile, operator provisioning of a previously unknown invitee who joins only the shared profile, a viewer who keeps a private profile, recorder author identity and self-correction, owner correction, promotion and downgrade, removal, cancellation, duplicate acceptance, expiry, replacement of an expired code, forwarded codes and owner-only endpoints. The configuration guard itself has a non-destructive test in `backend/test/config-safety.test.js`.
 
 `npm run db:reset` refuses to drop a non-test database unless `ALLOW_DB_RESET=1` is set. Never point `.env.test` at a database holding real data.
 
@@ -120,7 +156,7 @@ Frontend regression tests run from the repository root:
 npm test
 ```
 
-They cover profile-bound drafts, durable offline saves, revoked-membership cleanup and pending/confirmed reconciliation.
+They cover profile-bound drafts, durable offline saves, membership refresh, invitation acceptance (including forwarded, expired and immediately-revoked access), owner invitation/member controls, delayed cross-profile responses, viewer read-only Settings, revoked-membership cleanup and pending/confirmed reconciliation.
 
 ## API summary
 
@@ -142,6 +178,8 @@ All profile routes require `Authorization: Bearer <session token>`.
 | `DELETE` | `/api/profiles/:profileId/members/invitations/:id` | Owner |
 | `PATCH` / `DELETE` | `/api/profiles/:profileId/members/:accountId` | Owner |
 | `POST` | `/api/invitations/accept` | Signed in; invited email only |
+
+First-time accounts are created by the operator provisioning command, not by an API route. There is no self-registration endpoint.
 
 Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only `endDate` includes that whole day.
 

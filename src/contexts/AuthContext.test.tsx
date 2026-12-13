@@ -1,5 +1,5 @@
-import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import React, { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from './AuthContext';
 import { OfflineManager } from '../services/offlineManager';
@@ -17,6 +17,7 @@ vi.mock('../services/api', async (importOriginal) => {
       listProfiles: vi.fn(),
       listObservations: vi.fn(),
       createObservation: vi.fn(),
+      acceptInvitation: vi.fn(),
     },
   };
 });
@@ -32,6 +33,18 @@ const USER = {
 const VIEWER_PROFILE: PatientProfile = {
   id: PROFILE_ID,
   displayName: 'Margaret Example',
+  role: 'viewer',
+};
+
+const PRIVATE_PROFILE: PatientProfile = {
+  id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  displayName: 'Tom Example',
+  role: 'owner',
+};
+
+const SHARED_PROFILE: PatientProfile = {
+  id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  displayName: 'Shared Example',
   role: 'viewer',
 };
 
@@ -63,23 +76,37 @@ function setOnline(value: boolean) {
 }
 
 function Probe() {
-  const { profiles, activeProfile, isLoading } = useAuth();
+  const { profiles, activeProfile, isLoading, acceptInvitation } = useAuth();
+  const [acceptance, setAcceptance] = useState('');
   return (
     <div>
       <span data-testid="loading">{String(isLoading)}</span>
       <span data-testid="profiles">
         {profiles.map((profile) => profile.id).join(',')}
       </span>
+      <span data-testid="roles">
+        {profiles.map((profile) => `${profile.id}:${profile.role}`).join(',')}
+      </span>
       <span data-testid="active">{activeProfile?.id ?? 'none'}</span>
+      <span data-testid="acceptance">{acceptance}</span>
+      <button
+        onClick={() => {
+          void acceptInvitation('invitation-code-for-tests').then((result) =>
+            setAcceptance(`${result.profile.id}:${result.isMember}`)
+          );
+        }}
+      >
+        accept invitation
+      </button>
     </div>
   );
 }
 
-async function renderSignedInViewer() {
+async function renderSignedIn(profile: PatientProfile) {
   localStorage.setItem('token', 'test-session-token');
   vi.mocked(api.me).mockResolvedValue({
     user: USER,
-    profiles: [VIEWER_PROFILE],
+    profiles: [profile],
   });
 
   render(
@@ -89,8 +116,12 @@ async function renderSignedInViewer() {
   );
 
   await waitFor(() =>
-    expect(screen.getByTestId('active').textContent).toBe(PROFILE_ID)
+    expect(screen.getByTestId('active').textContent).toBe(profile.id)
   );
+}
+
+async function renderSignedInViewer() {
+  await renderSignedIn(VIEWER_PROFILE);
 }
 
 beforeEach(() => {
@@ -149,5 +180,123 @@ describe('membership refresh', () => {
     expect(
       OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
     ).toEqual([]);
+  });
+});
+
+describe('invitation acceptance', () => {
+  it('keeps a private profile and activates the joined shared profile', async () => {
+    await renderSignedIn(PRIVATE_PROFILE);
+
+    vi.mocked(api.acceptInvitation).mockResolvedValue({ profile: SHARED_PROFILE });
+    vi.mocked(api.listProfiles).mockResolvedValue({
+      profiles: [PRIVATE_PROFILE, SHARED_PROFILE],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'accept invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('active').textContent).toBe(SHARED_PROFILE.id)
+    );
+
+    expect(screen.getByTestId('acceptance').textContent).toBe(
+      `${SHARED_PROFILE.id}:true`
+    );
+    expect(screen.getByTestId('profiles').textContent).toBe(
+      `${PRIVATE_PROFILE.id},${SHARED_PROFILE.id}`
+    );
+    expect(api.acceptInvitation).toHaveBeenCalledWith('invitation-code-for-tests');
+  });
+
+  it('still shows the joined profile when the follow-up refresh fails', async () => {
+    await renderSignedIn(PRIVATE_PROFILE);
+
+    vi.mocked(api.acceptInvitation).mockResolvedValue({ profile: SHARED_PROFILE });
+    vi.mocked(api.listProfiles).mockRejectedValue(new Error('offline'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'accept invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('active').textContent).toBe(SHARED_PROFILE.id)
+    );
+
+    const ids = screen.getByTestId('profiles').textContent ?? '';
+    expect(ids).toContain(PRIVATE_PROFILE.id);
+    expect(ids).toContain(SHARED_PROFILE.id);
+    expect(screen.getByTestId('acceptance').textContent).toBe(
+      `${SHARED_PROFILE.id}:true`
+    );
+  });
+
+  it('treats a successful empty refresh as authoritative and purges stale cache', async () => {
+    await renderSignedIn(PRIVATE_PROFILE);
+
+    OfflineManager.cacheObservations(ACCOUNT_ID, PRIVATE_PROFILE.id, [
+      CACHED_READING,
+    ]);
+    OfflineManager.cacheObservations(ACCOUNT_ID, SHARED_PROFILE.id, [
+      CACHED_READING,
+    ]);
+
+    vi.mocked(api.acceptInvitation).mockResolvedValue({ profile: SHARED_PROFILE });
+    vi.mocked(api.listProfiles).mockResolvedValue({ profiles: [] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'accept invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('acceptance').textContent).toBe(
+        `${SHARED_PROFILE.id}:false`
+      )
+    );
+
+    // The server says no membership remains, so the joined profile is not
+    // re-added and neither profile's cached readings survive.
+    expect(screen.getByTestId('profiles').textContent).toBe('');
+    expect(screen.getByTestId('active').textContent).toBe('none');
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PRIVATE_PROFILE.id)
+    ).toEqual([]);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, SHARED_PROFILE.id)
+    ).toEqual([]);
+  });
+
+  it('keeps the remaining private profile when the joined profile is gone', async () => {
+    await renderSignedIn(PRIVATE_PROFILE);
+
+    vi.mocked(api.acceptInvitation).mockResolvedValue({ profile: SHARED_PROFILE });
+    vi.mocked(api.listProfiles).mockResolvedValue({
+      profiles: [PRIVATE_PROFILE],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'accept invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('acceptance').textContent).toBe(
+        `${SHARED_PROFILE.id}:false`
+      )
+    );
+
+    expect(screen.getByTestId('profiles').textContent).toBe(PRIVATE_PROFILE.id);
+    expect(screen.getByTestId('active').textContent).toBe(PRIVATE_PROFILE.id);
+  });
+
+  it('re-reads roles when the server reports a permission change', async () => {
+    await renderSignedIn({ ...VIEWER_PROFILE, role: 'recorder' });
+
+    vi.mocked(api.listProfiles).mockResolvedValue({
+      profiles: [{ ...VIEWER_PROFILE, role: 'viewer' }],
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('profile:permissions-changed', {
+          detail: { accountId: ACCOUNT_ID, profileId: PROFILE_ID },
+        })
+      );
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('roles').textContent).toBe(`${PROFILE_ID}:viewer`)
+    );
   });
 });

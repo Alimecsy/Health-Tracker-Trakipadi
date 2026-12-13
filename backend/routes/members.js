@@ -74,43 +74,79 @@ router.post(
     const token = randomUUID();
     const expiresAt = new Date(Date.now() + INVITATION_TTL_DAYS * 24 * 60 * 60 * 1000);
 
-    const { rows: existingMembers } = await query(
-      `SELECT 1
-       FROM profile_memberships m
-       JOIN accounts a ON a.id = m.account_id
-       WHERE m.profile_id = $1
-         AND m.revoked_at IS NULL
-         AND a.email = $2`,
-      [req.profile.id, email]
-    );
-
-    if (existingMembers[0]) {
-      throw new HttpError(409, 'This person is already a member', 'already_member');
-    }
-
-    try {
-      const { rows } = await query(
-        `INSERT INTO profile_invitations
-           (profile_id, email, role, token_hash, invited_by_account_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, email, role, expires_at, created_at`,
-        [req.profile.id, email, role, hashToken(token), req.account.id, expiresAt]
+    const invitation = await withTransaction(async (client) => {
+      const { rows: existingMembers } = await client.query(
+        `SELECT 1
+         FROM profile_memberships m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.profile_id = $1
+           AND m.revoked_at IS NULL
+           AND a.email = $2`,
+        [req.profile.id, email]
       );
 
-      res.status(201).json({
-        invitation: invitationFromRow(rows[0]),
-        token,
-      });
-    } catch (error) {
-      if (error.code === '23505') {
+      if (existingMembers[0]) {
+        throw new HttpError(409, 'This person is already a member', 'already_member');
+      }
+
+      // An expired invitation is still present in the partial unique index but
+      // is hidden from the owner's outstanding list. Revoke it so the owner can
+      // issue a replacement instead of being stuck with invitation_exists.
+      const { rows: outstanding } = await client.query(
+        `SELECT id, expires_at
+         FROM profile_invitations
+         WHERE profile_id = $1
+           AND email = $2
+           AND accepted_at IS NULL
+           AND revoked_at IS NULL
+         FOR UPDATE`,
+        [req.profile.id, email]
+      );
+
+      const current = outstanding[0];
+      if (current && current.expires_at > new Date()) {
         throw new HttpError(
           409,
           'An invitation for this email is already outstanding',
           'invitation_exists'
         );
       }
-      throw error;
-    }
+
+      if (current) {
+        await client.query(
+          `UPDATE profile_invitations
+           SET revoked_at = now()
+           WHERE id = $1`,
+          [current.id]
+        );
+      }
+
+      try {
+        const { rows } = await client.query(
+          `INSERT INTO profile_invitations
+             (profile_id, email, role, token_hash, invited_by_account_id, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id, email, role, expires_at, created_at`,
+          [req.profile.id, email, role, hashToken(token), req.account.id, expiresAt]
+        );
+
+        return rows[0];
+      } catch (error) {
+        if (error.code === '23505') {
+          throw new HttpError(
+            409,
+            'An invitation for this email is already outstanding',
+            'invitation_exists'
+          );
+        }
+        throw error;
+      }
+    });
+
+    res.status(201).json({
+      invitation: invitationFromRow(invitation),
+      token,
+    });
   })
 );
 
