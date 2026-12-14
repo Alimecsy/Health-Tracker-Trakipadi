@@ -3,6 +3,7 @@ const { HttpError } = require('../lib/errors');
 const { asyncHandler } = require('../lib/asyncHandler');
 const { observationSchema, parseDateRange } = require('../lib/validation');
 const { canModifyObservation, isUuid, requireWriteAccess } = require('../lib/access');
+const { observationFromRow } = require('../lib/serializers');
 const {
   getObservationRow,
   listObservationRows,
@@ -33,6 +34,23 @@ router.get(
     });
 
     res.json({ observations });
+  })
+);
+
+router.get(
+  '/:observationId',
+  asyncHandler(async (req, res) => {
+    if (!isUuid(req.params.observationId)) {
+      throw new HttpError(404, 'Observation not found', 'observation_not_found');
+    }
+
+    const row = await getObservationRow(req.profile.id, req.params.observationId);
+
+    if (!row) {
+      throw new HttpError(404, 'Observation not found', 'observation_not_found');
+    }
+
+    res.json({ observation: observationFromRow(row) });
   })
 );
 

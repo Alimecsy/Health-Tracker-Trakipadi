@@ -18,6 +18,8 @@ export type ObservationKind =
   | 'temperature'
   | 'sleep_quality';
 
+export type ObservationSyncState = 'saved' | 'pending' | 'failed';
+
 export interface Observation {
   id: string;
   profileId: string;
@@ -25,6 +27,8 @@ export interface Observation {
   authorName: string;
   kind: ObservationKind;
   measuredAt: string;
+  /** Sleep only: the local morning this night's sleep belongs to. */
+  wakingDate: string | null;
   notes: string | null;
   bpSystolic: number | null;
   bpDiastolic: number | null;
@@ -41,6 +45,8 @@ export interface Observation {
 export interface ObservationInput {
   kind: ObservationKind;
   measuredAt: string;
+  /** Required for sleep_quality, rejected for every other kind. */
+  wakingDate?: string;
   notes?: string | null;
   bpSystolic?: number;
   bpDiastolic?: number;

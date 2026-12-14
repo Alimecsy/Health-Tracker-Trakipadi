@@ -1,7 +1,7 @@
 import { Observation, ObservationInput, PatientProfile } from '../types';
 import { api, ApiError } from './api';
 
-interface PendingWrite {
+export interface PendingWrite {
   id: string;
   profileId: string;
   input: ObservationInput;
@@ -76,9 +76,11 @@ export class OfflineManager {
         .map((observation) => observation.clientObservationId)
         .filter((id): id is string => Boolean(id))
     );
+    // Preserve every queued copy, including blocked ones: a reading that needs
+    // attention must stay visible until the user retries or discards it.
     const queuedClientIds = new Set(
       this.getPendingWrites(accountId)
-        .filter((write) => !write.blockedReason && write.profileId === profileId)
+        .filter((write) => write.profileId === profileId)
         .map((write) => write.input.clientObservationId)
         .filter((id): id is string => Boolean(id))
     );
@@ -211,8 +213,41 @@ export class OfflineManager {
     return readJson<PendingWrite[]>(pendingKey(accountId), []);
   }
 
-  static getPendingCount(accountId: string): number {
-    return this.getPendingWrites(accountId).filter((write) => !write.blockedReason).length;
+  static getPendingCount(accountId: string, profileId?: string): number {
+    return this.getPendingWrites(accountId).filter(
+      (write) =>
+        !write.blockedReason && (!profileId || write.profileId === profileId)
+    ).length;
+  }
+
+  static getFailedCount(accountId: string, profileId?: string): number {
+    return this.getPendingWrites(accountId).filter(
+      (write) =>
+        Boolean(write.blockedReason) && (!profileId || write.profileId === profileId)
+    ).length;
+  }
+
+  static getPendingWrite(
+    accountId: string,
+    clientObservationId: string
+  ): PendingWrite | null {
+    return (
+      this.getPendingWrites(accountId).find(
+        (write) => write.input.clientObservationId === clientObservationId
+      ) ?? null
+    );
+  }
+
+  static findCachedObservation(
+    accountId: string,
+    profileId: string,
+    observationId: string
+  ): Observation | null {
+    return (
+      this.getCachedObservations(accountId, profileId).find(
+        (observation) => observation.id === observationId
+      ) ?? null
+    );
   }
 
   static removePendingWrite(accountId: string, pendingId: string): void {
@@ -222,15 +257,97 @@ export class OfflineManager {
     writeJson(pendingKey(accountId), remaining);
   }
 
-  private static blockPendingWrite(
+  /**
+   * Correct the values of a reading that has not reached the server yet. The
+   * client observation id is preserved so the eventual upload stays idempotent.
+   */
+  static updatePendingWrite(
+    accountId: string,
+    clientObservationId: string,
+    input: ObservationInput
+  ): PendingWrite {
+    const pending = this.getPendingWrites(accountId);
+    const index = pending.findIndex(
+      (write) => write.input.clientObservationId === clientObservationId
+    );
+
+    if (index < 0) {
+      throw new Error('This reading is no longer waiting to sync.');
+    }
+
+    const corrected: PendingWrite = {
+      ...pending[index],
+      input: { ...input, clientObservationId },
+    };
+    pending[index] = corrected;
+    writeJson(pendingKey(accountId), pending);
+    return corrected;
+  }
+
+  /** Allow a failed reading to be uploaded again after the user retries. */
+  static unblockPendingWrite(accountId: string, pendingId: string): PendingWrite | null {
+    let updated: PendingWrite | null = null;
+
+    const pending = this.getPendingWrites(accountId).map((write) => {
+      if (write.id !== pendingId) return write;
+      const cleared: PendingWrite = {
+        id: write.id,
+        profileId: write.profileId,
+        input: write.input,
+        createdAt: write.createdAt,
+      };
+      updated = cleared;
+      return cleared;
+    });
+
+    writeJson(pendingKey(accountId), pending);
+    return updated;
+  }
+
+  static discardPendingWrite(accountId: string, pendingId: string): void {
+    this.removePendingWrite(accountId, pendingId);
+  }
+
+  /**
+   * A queued reading that could not be uploaded stays on screen as "Not saved"
+   * with its entered values, so it can be retried or corrected without loss.
+   */
+  private static ensurePendingCached(
+    accountId: string,
+    write: PendingWrite
+  ): void {
+    const clientId = write.input.clientObservationId;
+    const alreadyCached = this.getCachedObservations(
+      accountId,
+      write.profileId
+    ).some((observation) => observation.clientObservationId === clientId);
+
+    if (alreadyCached) return;
+
+    try {
+      this.appendCachedObservation(
+        accountId,
+        write.profileId,
+        this.asPendingObservation(accountId, write.profileId, write.input)
+      );
+    } catch {
+      // Storage may be full; the queued write itself is still durable.
+    }
+  }
+
+  static blockPendingWrite(
     accountId: string,
     pendingId: string,
     reason: string
   ): void {
-    const pending = this.getPendingWrites(accountId).map((write) =>
-      write.id === pendingId ? { ...write, blockedReason: reason } : write
-    );
+    let blocked: PendingWrite | null = null;
+    const pending = this.getPendingWrites(accountId).map((write) => {
+      if (write.id !== pendingId) return write;
+      blocked = { ...write, blockedReason: reason };
+      return blocked;
+    });
     writeJson(pendingKey(accountId), pending);
+    if (blocked) this.ensurePendingCached(accountId, blocked);
   }
 
   /**
@@ -258,15 +375,6 @@ export class OfflineManager {
             ? 'You now have view-only access'
             : 'You no longer have access';
           this.blockPendingWrite(accountId, write.id, reason);
-          try {
-            this.removeCachedObservation(
-              accountId,
-              write.profileId,
-              write.input.clientObservationId ?? null
-            );
-          } catch {
-            // The queued write is blocked; the local display copy is harmless.
-          }
           result.blocked += 1;
           continue;
         }
@@ -281,16 +389,7 @@ export class OfflineManager {
           break;
         }
         if (error instanceof ApiError && [400, 403, 404].includes(error.status)) {
-          try {
-            this.blockPendingWrite(accountId, write.id, error.message);
-            this.removeCachedObservation(
-              accountId,
-              write.profileId,
-              write.input.clientObservationId ?? null
-            );
-          } catch {
-            // Keep the entry for the next attempt.
-          }
+          this.blockPendingWrite(accountId, write.id, error.message);
           result.blocked += 1;
           continue;
         }
@@ -320,6 +419,7 @@ export class OfflineManager {
       authorName: 'Waiting to sync',
       kind: input.kind,
       measuredAt: input.measuredAt,
+      wakingDate: input.wakingDate ?? null,
       notes: input.notes ?? null,
       bpSystolic: input.bpSystolic ?? null,
       bpDiastolic: input.bpDiastolic ?? null,

@@ -8,6 +8,7 @@ const OBSERVATION_SELECT = `
          a.display_name AS author_name,
          o.kind,
          o.measured_at,
+         to_char(o.waking_date, 'YYYY-MM-DD') AS waking_date,
          o.notes,
          o.bp_systolic_mmhg,
          o.bp_diastolic_mmhg,
@@ -33,6 +34,7 @@ function payloadValues(payload) {
     glucoseMealContext: payload.glucoseMealContext ?? null,
     temperatureCelsius: payload.temperatureCelsius ?? null,
     sleepQuality: payload.sleepQuality ?? null,
+    wakingDate: payload.wakingDate ?? null,
   };
 }
 
@@ -50,11 +52,21 @@ async function listObservationRows(profileId, { start = null, end = null, kind =
 
   if (start) {
     params.push(start);
-    conditions.push(`o.measured_at >= $${params.length}`);
+    const instant = `$${params.length}`;
+    conditions.push(`(
+      (o.kind = 'sleep_quality'
+        AND o.waking_date >= (${instant}::timestamptz AT TIME ZONE 'Africa/Lagos')::date)
+      OR (o.kind <> 'sleep_quality' AND o.measured_at >= ${instant})
+    )`);
   }
   if (end) {
     params.push(end);
-    conditions.push(`o.measured_at <= $${params.length}`);
+    const instant = `$${params.length}`;
+    conditions.push(`(
+      (o.kind = 'sleep_quality'
+        AND o.waking_date <= (${instant}::timestamptz AT TIME ZONE 'Africa/Lagos')::date)
+      OR (o.kind <> 'sleep_quality' AND o.measured_at <= ${instant})
+    )`);
   }
   if (kind) {
     params.push(kind);
@@ -81,10 +93,10 @@ async function insertObservation(profileId, authorAccountId, payload) {
   const { rows } = await query(
     `INSERT INTO observations (
        profile_id, author_account_id, client_observation_id, kind, measured_at,
-       notes, bp_systolic_mmhg, bp_diastolic_mmhg, pulse_bpm,
+       waking_date, notes, bp_systolic_mmhg, bp_diastolic_mmhg, pulse_bpm,
        glucose_mgdl, glucose_meal_context, temperature_celsius, sleep_quality
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      ON CONFLICT (profile_id, client_observation_id)
        WHERE client_observation_id IS NOT NULL
        DO NOTHING
@@ -95,6 +107,7 @@ async function insertObservation(profileId, authorAccountId, payload) {
       clientObservationId,
       payload.kind,
       new Date(payload.measuredAt),
+      values.wakingDate,
       values.notes,
       values.bpSystolic,
       values.bpDiastolic,
@@ -131,19 +144,21 @@ async function updateObservationRow(profileId, observationId, payload) {
   await query(
     `UPDATE observations
      SET measured_at = $3,
-         notes = $4,
-         bp_systolic_mmhg = $5,
-         bp_diastolic_mmhg = $6,
-         pulse_bpm = $7,
-         glucose_mgdl = $8,
-         glucose_meal_context = $9,
-         temperature_celsius = $10,
-         sleep_quality = $11
+         waking_date = $4,
+         notes = $5,
+         bp_systolic_mmhg = $6,
+         bp_diastolic_mmhg = $7,
+         pulse_bpm = $8,
+         glucose_mgdl = $9,
+         glucose_meal_context = $10,
+         temperature_celsius = $11,
+         sleep_quality = $12
      WHERE profile_id = $1 AND id = $2`,
     [
       profileId,
       observationId,
       new Date(payload.measuredAt),
+      values.wakingDate,
       values.notes,
       values.bpSystolic,
       values.bpDiastolic,

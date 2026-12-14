@@ -55,6 +55,7 @@ const CACHED_READING: Observation = {
   authorName: 'Amina Owner',
   kind: 'blood_pressure',
   measuredAt: '2026-12-10T08:30:00.000Z',
+  wakingDate: null,
   notes: null,
   bpSystolic: 121,
   bpDiastolic: 79,

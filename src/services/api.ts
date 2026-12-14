@@ -193,6 +193,11 @@ export const api = {
       `/profiles/${profileId}/observations${observationQuery(range)}`
     ),
 
+  getObservation: (profileId: string, observationId: string) =>
+    request<{ observation: Observation }>(
+      `/profiles/${profileId}/observations/${observationId}`
+    ),
+
   createObservation: (profileId: string, input: ObservationInput) =>
     request<{ observation: Observation }>(`/profiles/${profileId}/observations`, {
       method: 'POST',

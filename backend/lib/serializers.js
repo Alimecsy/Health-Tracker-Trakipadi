@@ -6,6 +6,7 @@ function observationFromRow(row) {
     authorName: row.author_name,
     kind: row.kind,
     measuredAt: row.measured_at.toISOString(),
+    wakingDate: row.waking_date ?? null,
     notes: row.notes,
     bpSystolic: row.bp_systolic_mmhg,
     bpDiastolic: row.bp_diastolic_mmhg,

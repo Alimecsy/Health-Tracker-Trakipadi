@@ -170,6 +170,7 @@ All profile routes require `Authorization: Bearer <session token>`.
 | `GET` | `/api/profiles` | Signed in; own memberships |
 | `POST` | `/api/profiles` | Signed in; creates an owned profile |
 | `GET` | `/api/profiles/:profileId/observations` | Any member |
+| `GET` | `/api/profiles/:profileId/observations/:id` | Any member |
 | `POST` | `/api/profiles/:profileId/observations` | Owner or recorder |
 | `PUT` / `DELETE` | `/api/profiles/:profileId/observations/:id` | Owner, or recorder for their own entry |
 | `GET` | `/api/profiles/:profileId/reports` | Any member |
@@ -181,10 +182,14 @@ All profile routes require `Authorization: Bearer <session token>`.
 
 First-time accounts are created by the operator provisioning command, not by an API route. There is no self-registration endpoint.
 
-Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only `endDate` includes that whole day.
+Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only filter means that calendar day in `Africa/Lagos`. The client sends exact `Africa/Lagos` day boundaries so a late-evening reading stays on its local date. Sleep observations are filtered by `wakingDate`; every other kind is filtered by `measuredAt`.
+
+Sleep observations carry a `wakingDate` (`YYYY-MM-DD`) for the morning the night belongs to, separate from `measuredAt`, the moment the entry was captured. Glucose observations carry `glucoseMealContext` as `fasting`, `has_eaten`, or `null` for unknown; fasting is never inferred from the clock.
 
 ## Offline behaviour
 
 Readings fetched from the server are cached per account and per profile. A reading added while offline is queued with a client-generated id, shown as waiting to sync, and retried when the browser comes back online. A reading is only reported as queued after the device storage write succeeds; if storage refuses it, the form keeps its values for a retry.
+
+A reading waiting to sync can be corrected in place; its client id is kept so the eventual upload stays idempotent. If an upload is refused, the reading stays on Today as “Not saved” with its entered values and the reason, plus Retry and Discard controls. A saved reading can only be corrected while online.
 
 Before uploading, the client fetches the current profile list. Every successful refresh is applied, including an empty list, and cached readings for revoked profiles are purged. Writes for a profile the account can no longer record to are blocked rather than silently reassigned. Confirmed readings replace their local pending copy by `clientObservationId`, so reconnecting cannot leave a duplicate.
