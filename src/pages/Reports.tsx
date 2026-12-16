@@ -29,9 +29,11 @@ import {
   REPORT_MAX_DAYS,
   ReportBlock,
   ReportChartPoint,
+  buildChartScale,
   buildChartSeries,
   buildReportBlocks,
   buildReportDays,
+  chartTickLabel,
   dayCountBetween,
   gapDateLabel,
   glucoseContextLabel,
@@ -205,14 +207,16 @@ const chartLabel = (
     : point.fullDateLabel;
 };
 
-// The x-axis key is unique per point so two readings on one day cannot share
-// a slot; the tick still shows the friendly date.
-const tickFormatterFor =
-  (series: ReportChartPoint[]) =>
-  (value: unknown): string => {
-    const point = series.find((item) => item.pointKey === value);
-    return point?.dateLabel ?? '';
-  };
+// Every chart uses the same card width, margins and y-axis reservation, so the
+// shared numeric local-date axis lands at the same horizontal pixels on screen
+// and in print. A right-side pulse axis takes the same 44px the other charts
+// reserve with margin instead, so the plotting area width never changes.
+const CHART_MARGIN = { top: 5, right: 44, bottom: 5, left: 0 };
+const CHART_Y_AXIS_WIDTH = 44;
+
+function chartMargin(hasRightAxis: boolean) {
+  return hasRightAxis ? { ...CHART_MARGIN, right: 0 } : CHART_MARGIN;
+}
 
 const glucoseFormatter = (
   value: unknown,
@@ -255,8 +259,14 @@ const Reports: React.FC = () => {
     startKey && endKey && dayCountBetween(startKey, endKey) > REPORT_MAX_DAYS
   );
 
+  // Depend on stable ids rather than the profile object: a routine membership
+  // refresh replaces the profile object but must not fetch the same report
+  // twice or discard a load that is already in flight.
+  const accountId = user?.id ?? null;
+  const profileId = activeProfile?.id ?? null;
+
   useEffect(() => {
-    if (!user || !activeProfile) {
+    if (!accountId || !profileId) {
       setReportSnapshot(null);
       setError(null);
       setIsLoading(false);
@@ -282,10 +292,13 @@ const Reports: React.FC = () => {
       try {
         // Exact local-day boundaries keep a late-evening reading on the
         // correct Lagos date instead of shifting it into the next UTC day.
-        const fetched = await healthDataService.getObservations(
-          { accountId: user.id, profileId: activeProfile.id },
-          { startDate: dayStartIso(startKey), endDate: dayEndIso(endKey) }
-        );
+        // This method retrieves every page and refuses cached partial history,
+        // so an offline or interrupted load never looks like empty dates.
+        const { observations: fetched, unconfirmedCount } =
+          await healthDataService.getReportObservations(
+            { accountId, profileId },
+            { startDate: dayStartIso(startKey), endDate: dayEndIso(endKey) }
+          );
 
         if (cancelled) return;
 
@@ -296,8 +309,8 @@ const Reports: React.FC = () => {
         );
 
         setReportSnapshot({
-          accountId: user.id,
-          profileId: activeProfile.id,
+          accountId,
+          profileId,
           startKey,
           endKey,
           generatedAt: new Date().toISOString(),
@@ -306,7 +319,7 @@ const Reports: React.FC = () => {
               new Date(left.measuredAt).getTime() -
               new Date(right.measuredAt).getTime()
           ),
-          unconfirmedCount: fetched.length - serverBacked.length,
+          unconfirmedCount,
         });
       } catch (err) {
         if (!cancelled) {
@@ -328,7 +341,7 @@ const Reports: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [user, activeProfile, startKey, endKey, rangeInvalid, rangeTooLong]);
+  }, [accountId, profileId, startKey, endKey, rangeInvalid, rangeTooLong]);
 
   const snapshotMatches = Boolean(
     user &&
@@ -353,6 +366,7 @@ const Reports: React.FC = () => {
   );
 
   const blocks = useMemo(() => buildReportBlocks(days), [days]);
+  const chartScale = useMemo(() => buildChartScale(days), [days]);
   const bloodPressureSeries = useMemo(
     () => buildChartSeries(days, 'blood_pressure'),
     [days]
@@ -383,6 +397,8 @@ const Reports: React.FC = () => {
   }
 
   const reportReady = snapshotMatches && !isLoading && !error;
+  const canPrint =
+    reportReady && !rangeIncomplete && !rangeInvalid && !rangeTooLong;
   const showLoading =
     !rangeIncomplete &&
     !rangeInvalid &&
@@ -428,8 +444,12 @@ const Reports: React.FC = () => {
           </h2>
           <button
             type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-base font-semibold text-white hover:bg-blue-700"
+            onClick={() => {
+              if (canPrint) window.print();
+            }}
+            disabled={!canPrint}
+            aria-disabled={!canPrint}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-base font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
           >
             <Printer size={20} aria-hidden="true" />
             Print report
@@ -497,9 +517,26 @@ const Reports: React.FC = () => {
       )}
 
       {error && (
-        <div className="mb-4 rounded border border-red-400 bg-red-100 px-4 py-3 text-red-700">
-          {error}
-        </div>
+        <section
+          role="alert"
+          aria-labelledby="report-unavailable-heading"
+          className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4"
+        >
+          <h2
+            id="report-unavailable-heading"
+            className="text-lg font-semibold text-red-900"
+          >
+            Report unavailable
+          </h2>
+          <p className="mt-1 text-base text-red-800">{error}</p>
+          {rangeLabel && (
+            <p className="mt-2 text-base text-red-800">
+              {rangeLabel}: these dates are unavailable, not confirmed days
+              without readings. No report or printout is produced until the
+              full range loads from the server.
+            </p>
+          )}
+        </section>
       )}
 
       {!isLoading && !error && rangeIncomplete && (
@@ -564,24 +601,32 @@ const Reports: React.FC = () => {
                     testId="chart-blood-pressure"
                   >
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={bloodPressureSeries}>
+                      <LineChart
+                        data={bloodPressureSeries}
+                        margin={chartMargin(hasPulse)}
+                      >
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
-                          dataKey="pointKey"
-                          tickFormatter={tickFormatterFor(bloodPressureSeries)}
+                          type="number"
+                          dataKey="x"
+                          domain={chartScale.domain}
+                          ticks={chartScale.ticks}
+                          tickFormatter={(value) =>
+                            chartTickLabel(chartScale, value)
+                          }
                           tick={{ fontSize: 12 }}
-                          minTickGap={20}
+                          interval={0}
                         />
                         <YAxis
                           yAxisId="bp"
-                          width={40}
+                          width={CHART_Y_AXIS_WIDTH}
                           tick={{ fontSize: 12 }}
                         />
                         {hasPulse && (
                           <YAxis
                             yAxisId="pulse"
                             orientation="right"
-                            width={40}
+                            width={CHART_Y_AXIS_WIDTH}
                             tick={{ fontSize: 12 }}
                           />
                         )}
@@ -636,15 +681,23 @@ const Reports: React.FC = () => {
                     testId="chart-glucose"
                   >
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={glucoseSeries}>
+                      <LineChart data={glucoseSeries} margin={CHART_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
-                          dataKey="pointKey"
-                          tickFormatter={tickFormatterFor(glucoseSeries)}
+                          type="number"
+                          dataKey="x"
+                          domain={chartScale.domain}
+                          ticks={chartScale.ticks}
+                          tickFormatter={(value) =>
+                            chartTickLabel(chartScale, value)
+                          }
                           tick={{ fontSize: 12 }}
-                          minTickGap={20}
+                          interval={0}
                         />
-                        <YAxis width={44} tick={{ fontSize: 12 }} />
+                        <YAxis
+                          width={CHART_Y_AXIS_WIDTH}
+                          tick={{ fontSize: 12 }}
+                        />
                         <Tooltip
                           labelFormatter={chartLabel}
                           formatter={glucoseFormatter}
@@ -672,17 +725,22 @@ const Reports: React.FC = () => {
                     testId="chart-temperature"
                   >
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={temperatureSeries}>
+                      <LineChart data={temperatureSeries} margin={CHART_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
-                          dataKey="pointKey"
-                          tickFormatter={tickFormatterFor(temperatureSeries)}
+                          type="number"
+                          dataKey="x"
+                          domain={chartScale.domain}
+                          ticks={chartScale.ticks}
+                          tickFormatter={(value) =>
+                            chartTickLabel(chartScale, value)
+                          }
                           tick={{ fontSize: 12 }}
-                          minTickGap={20}
+                          interval={0}
                         />
                         <YAxis
                           domain={[34, 42]}
-                          width={36}
+                          width={CHART_Y_AXIS_WIDTH}
                           tick={{ fontSize: 12 }}
                         />
                         <Tooltip labelFormatter={chartLabel} />
@@ -709,18 +767,23 @@ const Reports: React.FC = () => {
                     testId="chart-sleep"
                   >
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={sleepSeries}>
+                      <LineChart data={sleepSeries} margin={CHART_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                         <XAxis
-                          dataKey="pointKey"
-                          tickFormatter={tickFormatterFor(sleepSeries)}
+                          type="number"
+                          dataKey="x"
+                          domain={chartScale.domain}
+                          ticks={chartScale.ticks}
+                          tickFormatter={(value) =>
+                            chartTickLabel(chartScale, value)
+                          }
                           tick={{ fontSize: 12 }}
-                          minTickGap={20}
+                          interval={0}
                         />
                         <YAxis
                           domain={[1, 5]}
                           ticks={[1, 2, 3, 4, 5]}
-                          width={28}
+                          width={CHART_Y_AXIS_WIDTH}
                           tick={{ fontSize: 12 }}
                         />
                         <Tooltip
