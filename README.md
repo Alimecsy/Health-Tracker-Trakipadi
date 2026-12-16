@@ -11,7 +11,7 @@ A home health tracker for one older adult and the people trusted to help record 
 - Readings are validated on the server and stored as individual rows; missing values are stored as `NULL`, never zero.
 - Cached readings and queued offline writes are scoped to the account and profile. Queued writes are only uploaded after the current membership role is re-checked.
 
-Not included yet: email delivery of invitations, password reset, PDF export and production deployment. Those belong to later issues.
+Not included yet: email delivery of invitations, password reset, server-generated PDF files (use the report's **Print report** button to print or save as PDF from the browser) and production deployment. Those belong to later issues.
 
 ## Data model
 
@@ -156,7 +156,7 @@ Frontend regression tests run from the repository root:
 npm test
 ```
 
-They cover profile-bound drafts, durable offline saves, membership refresh, invitation acceptance (including forwarded, expired and immediately-revoked access), owner invitation/member controls, delayed cross-profile responses, viewer read-only Settings, revoked-membership cleanup and pending/confirmed reconciliation.
+They cover profile-bound drafts, durable offline saves, membership refresh, invitation acceptance (including forwarded, expired and immediately-revoked access), owner invitation/member controls, delayed cross-profile responses, viewer read-only Settings, revoked-membership cleanup, pending/confirmed reconciliation, and the dated health report (fixture A rising blood pressure, fixture B low sleep with a missing day, glucose contexts, gap blocks, correction agreement, unsaved-reading exclusion and viewer access).
 
 ## API summary
 
@@ -185,6 +185,18 @@ First-time accounts are created by the operator provisioning command, not by an 
 Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only filter means that calendar day in `Africa/Lagos`. The client sends exact `Africa/Lagos` day boundaries so a late-evening reading stays on its local date. Sleep observations are filtered by `wakingDate`; every other kind is filtered by `measuredAt`.
 
 Sleep observations carry a `wakingDate` (`YYYY-MM-DD`) for the morning the night belongs to, separate from `measuredAt`, the moment the entry was captured. Glucose observations carry `glucoseMealContext` as `fasting`, `has_eaten`, or `null` for unknown; fasting is never inferred from the clock.
+
+## Health report
+
+**Reports** turns the selected patient's saved readings into a dated, doctor-readable record and a set of trend charts. The patient's name is shown on screen and in print, and switching patient clears the previous patient's results before new ones load.
+
+- Choose the last 7, 30 or 90 days, or a custom range of up to 366 days. The whole end date is included using exact `Africa/Lagos` day boundaries.
+- Only readings saved on the server are included. Readings still waiting to sync or refused by the server stay on Today and are not shown as saved history; when any are present the report says how many were excluded.
+- The dated record lists every calendar day in the range, newest first. Days with no reading are shown as one explicit gap block (consecutive empty days are folded), never as zero. Multiple readings on the same day stay as separate rows with their own exact local time, author and values.
+- Sleep is filed under its waking date and the row also spells out the waking date and entry time. Glucose rows always show the reported context: **Fasting (reported)**, **Has eaten** or **Context unknown**; fasting is never inferred from the time of day.
+- Charts plot each kind with its own unit and scale. Days without a reading insert a break in the line instead of joining across the gap or plotting a zero, and repeated readings on one day remain separate points. Blood pressure and pulse share a chart but pulse uses a separate right-hand axis.
+- The report describes observed values and dates only; it does not apply clinical thresholds or draw conclusions.
+- **Print report** opens the browser's print dialog, where the page can also be saved as a PDF. Print output hides the app header, bottom navigation, range controls and buttons, keeps the patient name, range and preparation time, and avoids breaking inside a reading card.
 
 ## Offline behaviour
 

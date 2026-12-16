@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Brush,
   CartesianGrid,
   Line,
   LineChart,
@@ -9,19 +8,37 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { Printer } from 'lucide-react';
 import { Input } from '../components/ui/Input';
 import { useAuth } from '../contexts/AuthContext';
 import { healthDataService } from '../services/healthData';
-import { Observation } from '../types';
+import { Observation, ObservationKind } from '../types';
 import { toast } from 'react-hot-toast';
 import {
   addDaysToDateKey,
   dayEndIso,
   dayStartIso,
-  formatDateKey,
+  formatDateKeyWithYear,
+  formatDateTimeInZone,
+  formatShortDateKey,
+  formatTimeInZone,
   observationDateKey,
   todayDateKey,
 } from '../utils/time';
+import {
+  REPORT_MAX_DAYS,
+  ReportBlock,
+  ReportChartPoint,
+  buildChartSeries,
+  buildReportBlocks,
+  buildReportDays,
+  dayCountBetween,
+  gapDateLabel,
+  glucoseContextLabel,
+  hasKindReadings,
+  reportRangeLabel,
+  sleepQualityLabel,
+} from '../utils/report';
 
 type RangeId = 'week' | 'month' | '3months' | 'custom';
 
@@ -32,24 +49,211 @@ const RANGES: { id: RangeId; label: string }[] = [
   { id: 'custom', label: 'Custom Range' },
 ];
 
-function chartDate(observation: Observation): string {
-  return formatDateKey(observationDateKey(observation));
+interface RangeSelection {
+  startKey: string;
+  endKey: string;
 }
 
 interface ReportSnapshot {
   accountId: string;
   profileId: string;
+  startKey: string;
+  endKey: string;
+  generatedAt: string;
   observations: Observation[];
+  unconfirmedCount: number;
 }
+
+const EMPTY_OBSERVATIONS: Observation[] = [];
+
+function resolveRange(
+  dateRange: RangeId,
+  customStart: string,
+  customEnd: string
+): RangeSelection | null {
+  if (dateRange === 'custom') {
+    if (!customStart || !customEnd) return null;
+    return { startKey: customStart, endKey: customEnd };
+  }
+
+  const days = dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 90;
+  const endKey = todayDateKey();
+  return { startKey: addDaysToDateKey(endKey, -(days - 1)), endKey };
+}
+
+const KIND_LABELS: Record<ObservationKind, string> = {
+  blood_pressure: 'Blood pressure',
+  glucose: 'Blood sugar',
+  temperature: 'Temperature',
+  sleep_quality: 'Sleep',
+};
+
+type ContextTone = 'fasting' | 'eaten' | 'unknown' | null;
+
+interface ReadingDetails {
+  label: string;
+  value: string;
+  unit: string | null;
+  detail: string | null;
+  context: string | null;
+  contextTone: ContextTone;
+  timeLine: string;
+}
+
+function readingDetails(observation: Observation): ReadingDetails {
+  const author = observation.authorName ? ` · ${observation.authorName}` : '';
+  const measuredTime = formatTimeInZone(observation.measuredAt);
+
+  switch (observation.kind) {
+    case 'blood_pressure':
+      return {
+        label: KIND_LABELS.blood_pressure,
+        value: `${observation.bpSystolic ?? '—'}/${observation.bpDiastolic ?? '—'}`,
+        unit: 'mmHg',
+        detail: observation.pulse ? `Pulse ${observation.pulse} bpm` : null,
+        context: null,
+        contextTone: null,
+        timeLine: `${measuredTime}${author}`,
+      };
+    case 'glucose':
+      return {
+        label: KIND_LABELS.glucose,
+        value: observation.glucose === null ? '—' : String(observation.glucose),
+        unit: 'mg/dL',
+        detail: null,
+        context: glucoseContextLabel(observation.glucoseMealContext),
+        contextTone:
+          observation.glucoseMealContext === 'fasting'
+            ? 'fasting'
+            : observation.glucoseMealContext === 'has_eaten'
+              ? 'eaten'
+              : 'unknown',
+        timeLine: `${measuredTime}${author}`,
+      };
+    case 'temperature':
+      return {
+        label: KIND_LABELS.temperature,
+        value:
+          observation.temperatureCelsius === null
+            ? '—'
+            : String(observation.temperatureCelsius),
+        unit: '°C',
+        detail: null,
+        context: null,
+        contextTone: null,
+        timeLine: `${measuredTime}${author}`,
+      };
+    case 'sleep_quality':
+      return {
+        label: KIND_LABELS.sleep_quality,
+        value: sleepQualityLabel(observation.sleepQuality) ?? '—',
+        unit:
+          observation.sleepQuality === null
+            ? null
+            : `${observation.sleepQuality}/5`,
+        detail: null,
+        context: null,
+        contextTone: null,
+        // The day heading is the waking date, but spelling it out on the row
+        // keeps a catch-up entry from looking like it belongs to the next day.
+        timeLine: `Woke ${formatShortDateKey(
+          observation.wakingDate ?? observationDateKey(observation)
+        )} · entered ${measuredTime}${author}`,
+      };
+    default:
+      return {
+        label: 'Reading',
+        value: '—',
+        unit: null,
+        detail: null,
+        context: null,
+        contextTone: null,
+        timeLine: measuredTime,
+      };
+  }
+}
+
+const contextStyles: Record<Exclude<ContextTone, null>, string> = {
+  fasting: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+  eaten: 'border-amber-200 bg-amber-50 text-amber-900',
+  unknown: 'border-gray-200 bg-gray-50 text-gray-700',
+};
+
+const ChartCard: React.FC<{
+  title: string;
+  note: string;
+  testId: string;
+  children: React.ReactNode;
+}> = ({ title, note, testId, children }) => (
+  <div className="break-inside-avoid rounded-xl border border-gray-200 bg-white p-4 shadow-sm print:shadow-none">
+    <h3 className="text-lg font-semibold text-gray-900">{title}</h3>
+    <p className="mb-3 text-sm text-gray-600">{note}</p>
+    <div className="report-chart h-64" data-testid={testId}>
+      {children}
+    </div>
+  </div>
+);
+
+const chartLabel = (
+  label: React.ReactNode,
+  payload: Array<{ payload?: ReportChartPoint }>
+): React.ReactNode => {
+  const point = payload?.[0]?.payload;
+  if (!point) return label;
+  return point.timeLabel
+    ? `${point.fullDateLabel} at ${point.timeLabel}`
+    : point.fullDateLabel;
+};
+
+// The x-axis key is unique per point so two readings on one day cannot share
+// a slot; the tick still shows the friendly date.
+const tickFormatterFor =
+  (series: ReportChartPoint[]) =>
+  (value: unknown): string => {
+    const point = series.find((item) => item.pointKey === value);
+    return point?.dateLabel ?? '';
+  };
+
+const glucoseFormatter = (
+  value: unknown,
+  _name: unknown,
+  item: { payload?: ReportChartPoint }
+): [string, string] => {
+  const context = item?.payload?.glucoseContextLabel;
+  return [
+    `${value} mg/dL${context ? ` · ${context}` : ''}`,
+    'Blood sugar',
+  ];
+};
+
+const sleepFormatter = (
+  value: unknown,
+  _name: unknown,
+  item: { payload?: ReportChartPoint }
+): [string, string] => {
+  const label = item?.payload?.sleepLabel;
+  return [`${value}/5${label ? ` · ${label}` : ''}`, 'Sleep quality'];
+};
 
 const Reports: React.FC = () => {
   const { user, activeProfile } = useAuth();
   const [dateRange, setDateRange] = useState<RangeId>('week');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
-  const [reportSnapshot, setReportSnapshot] = useState<ReportSnapshot | null>(null);
+  const [reportSnapshot, setReportSnapshot] = useState<ReportSnapshot | null>(
+    null
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const selection = resolveRange(dateRange, customStart, customEnd);
+  const startKey = selection?.startKey ?? null;
+  const endKey = selection?.endKey ?? null;
+  const rangeIncomplete = selection === null;
+  const rangeInvalid = Boolean(startKey && endKey && startKey > endKey);
+  const rangeTooLong = Boolean(
+    startKey && endKey && dayCountBetween(startKey, endKey) > REPORT_MAX_DAYS
+  );
 
   useEffect(() => {
     if (!user || !activeProfile) {
@@ -59,28 +263,13 @@ const Reports: React.FC = () => {
       return;
     }
 
-    if (dateRange === 'custom' && (!customStart || !customEnd)) {
-      // An unfinished range has no report. Clear the previous profile's
-      // charts instead of leaving them under the new heading.
+    if (!startKey || !endKey || rangeInvalid || rangeTooLong) {
+      // An unfinished, inverted or oversized range has no report. Clear the
+      // previous profile's charts instead of leaving them under the new heading.
       setReportSnapshot(null);
       setError(null);
       setIsLoading(false);
       return;
-    }
-
-    let startDate: string;
-    let endDate: string;
-
-    if (dateRange === 'custom') {
-      // Sending exact local-day boundaries keeps a late-evening reading on
-      // the correct Lagos date instead of shifting it into the next UTC day.
-      startDate = dayStartIso(customStart);
-      endDate = dayEndIso(customEnd);
-    } else {
-      const days = dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 90;
-      const todayKey = todayDateKey();
-      startDate = dayStartIso(addDaysToDateKey(todayKey, -(days - 1)));
-      endDate = dayEndIso(todayKey);
     }
 
     let cancelled = false;
@@ -91,26 +280,41 @@ const Reports: React.FC = () => {
       setReportSnapshot(null);
 
       try {
+        // Exact local-day boundaries keep a late-evening reading on the
+        // correct Lagos date instead of shifting it into the next UTC day.
         const fetched = await healthDataService.getObservations(
           { accountId: user.id, profileId: activeProfile.id },
-          { startDate, endDate }
+          { startDate: dayStartIso(startKey), endDate: dayEndIso(endKey) }
         );
 
-        if (!cancelled) {
-          setReportSnapshot({
-            accountId: user.id,
-            profileId: activeProfile.id,
-            observations: [...fetched].sort(
-              (left, right) =>
-                new Date(left.measuredAt).getTime() - new Date(right.measuredAt).getTime()
-            ),
-          });
-        }
+        if (cancelled) return;
+
+        // A report is a record of confirmed readings. A queued or rejected
+        // local copy stays on Today, but it must not look like saved history.
+        const serverBacked = fetched.filter(
+          (observation) => !observation.id.startsWith('local_')
+        );
+
+        setReportSnapshot({
+          accountId: user.id,
+          profileId: activeProfile.id,
+          startKey,
+          endKey,
+          generatedAt: new Date().toISOString(),
+          observations: serverBacked.slice().sort(
+            (left, right) =>
+              new Date(left.measuredAt).getTime() -
+              new Date(right.measuredAt).getTime()
+          ),
+          unconfirmedCount: fetched.length - serverBacked.length,
+        });
       } catch (err) {
         if (!cancelled) {
           setReportSnapshot(null);
           setError(
-            err instanceof Error ? err.message : 'Failed to load health reports'
+            err instanceof Error
+              ? err.message
+              : 'Failed to load health reports'
           );
           toast.error('Could not load the health report');
         }
@@ -124,73 +328,120 @@ const Reports: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [user, activeProfile, dateRange, customStart, customEnd]);
+  }, [user, activeProfile, startKey, endKey, rangeInvalid, rangeTooLong]);
+
+  const snapshotMatches = Boolean(
+    user &&
+      activeProfile &&
+      reportSnapshot &&
+      reportSnapshot.accountId === user.id &&
+      reportSnapshot.profileId === activeProfile.id &&
+      reportSnapshot.startKey === startKey &&
+      reportSnapshot.endKey === endKey
+  );
+
+  const observations = snapshotMatches
+    ? reportSnapshot?.observations ?? EMPTY_OBSERVATIONS
+    : EMPTY_OBSERVATIONS;
+
+  const days = useMemo(
+    () =>
+      snapshotMatches && startKey && endKey
+        ? buildReportDays(observations, startKey, endKey)
+        : [],
+    [snapshotMatches, observations, startKey, endKey]
+  );
+
+  const blocks = useMemo(() => buildReportBlocks(days), [days]);
+  const bloodPressureSeries = useMemo(
+    () => buildChartSeries(days, 'blood_pressure'),
+    [days]
+  );
+  const glucoseSeries = useMemo(() => buildChartSeries(days, 'glucose'), [days]);
+  const temperatureSeries = useMemo(
+    () => buildChartSeries(days, 'temperature'),
+    [days]
+  );
+  const sleepSeries = useMemo(
+    () => buildChartSeries(days, 'sleep_quality'),
+    [days]
+  );
 
   if (!user) return null;
 
   if (!activeProfile) {
     return (
       <div className="p-4 text-center">
-        <h1 className="text-2xl font-bold text-gray-900 mb-4">No profile selected</h1>
-        <p className="text-gray-600">Create or join a patient profile to see reports.</p>
+        <h1 className="text-2xl font-bold text-gray-900 mb-4">
+          No profile selected
+        </h1>
+        <p className="text-gray-600">
+          Create or join a patient profile to see reports.
+        </p>
       </div>
     );
   }
 
-  const rangeIncomplete = dateRange === 'custom' && (!customStart || !customEnd);
-  const observations =
+  const reportReady = snapshotMatches && !isLoading && !error;
+  const showLoading =
     !rangeIncomplete &&
-    reportSnapshot &&
-    reportSnapshot.accountId === user.id &&
-    reportSnapshot.profileId === activeProfile.id
-      ? reportSnapshot.observations
-      : [];
+    !rangeInvalid &&
+    !rangeTooLong &&
+    (isLoading || (!snapshotMatches && !error));
+  const rangeLabel =
+    startKey && endKey && !rangeInvalid
+      ? reportRangeLabel(startKey, endKey)
+      : null;
+  const preparedLabel =
+    reportReady && reportSnapshot
+      ? formatDateTimeInZone(reportSnapshot.generatedAt)
+      : null;
 
-  const bloodPressureData = observations
-    .filter((observation) => observation.kind === 'blood_pressure')
-    .map((observation) => ({
-      date: chartDate(observation),
-      systolic: observation.bpSystolic,
-      diastolic: observation.bpDiastolic,
-    }));
-
-  const glucoseData = observations
-    .filter((observation) => observation.kind === 'glucose')
-    .map((observation) => ({
-      date: chartDate(observation),
-      glucose: observation.glucose,
-    }));
-
-  const temperatureData = observations
-    .filter((observation) => observation.kind === 'temperature')
-    .map((observation) => ({
-      date: chartDate(observation),
-      temperature: observation.temperatureCelsius,
-    }));
-
-  const sleepData = observations
-    .filter((observation) => observation.kind === 'sleep_quality')
-    .slice()
-    .sort((left, right) =>
-      observationDateKey(left).localeCompare(observationDateKey(right))
-    )
-    .map((observation) => ({
-      date: chartDate(observation),
-      sleepQuality: observation.sleepQuality,
-    }));
+  const hasBloodPressure = hasKindReadings(days, 'blood_pressure');
+  const hasGlucose = hasKindReadings(days, 'glucose');
+  const hasTemperature = hasKindReadings(days, 'temperature');
+  const hasSleep = hasKindReadings(days, 'sleep_quality');
+  const hasPulse = bloodPressureSeries.some((point) => point.pulse !== null);
 
   return (
-    <div className="p-4 max-w-4xl mx-auto">
-      <h1 className="text-2xl font-bold text-gray-900 mb-1">Health Reports</h1>
-      <p className="text-gray-600 mb-6">{activeProfile.displayName}</p>
+    <div className="mx-auto max-w-4xl p-4 print:max-w-none print:p-0">
+      <header className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+          Elder Care Health Tracker
+        </p>
+        <h1 className="text-2xl font-bold text-gray-900">Health report</h1>
+        <p className="text-lg font-semibold text-gray-900">
+          {activeProfile.displayName}
+        </p>
+        {rangeLabel && <p className="text-base text-gray-700">{rangeLabel}</p>}
+        {preparedLabel && (
+          <p className="text-sm text-gray-600">
+            Prepared {preparedLabel} · Africa/Lagos
+          </p>
+        )}
+      </header>
 
-      <div className="mb-6 p-4 bg-white rounded-xl shadow-sm border border-gray-200">
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">Select Time Range</h2>
-        <div className="flex flex-wrap gap-2 mb-4">
+      <div className="mb-6 rounded-xl border border-gray-200 bg-white p-4 shadow-sm print:hidden">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-gray-900">
+            Select time range
+          </h2>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-base font-semibold text-white hover:bg-blue-700"
+          >
+            <Printer size={20} aria-hidden="true" />
+            Print report
+          </button>
+        </div>
+
+        <div className="mb-4 flex flex-wrap gap-2">
           {RANGES.map((range) => (
             <button
               key={range.id}
-              className={`px-4 py-2 rounded-lg text-sm font-medium ${
+              type="button"
+              className={`min-h-[44px] rounded-lg px-4 py-2 text-base font-medium ${
                 dateRange === range.id
                   ? 'bg-blue-600 text-white'
                   : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
@@ -203,165 +454,398 @@ const Reports: React.FC = () => {
         </div>
 
         {dateRange === 'custom' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="report-start-date"
+                className="mb-1 block text-base font-medium text-gray-700"
+              >
                 Start Date
               </label>
               <Input
+                id="report-start-date"
                 type="date"
                 value={customStart}
                 onChange={(event) => setCustomStart(event.target.value)}
-                className="w-full"
+                className="h-12 w-full text-base"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="report-end-date"
+                className="mb-1 block text-base font-medium text-gray-700"
+              >
                 End Date
               </label>
               <Input
+                id="report-end-date"
                 type="date"
                 value={customEnd}
                 onChange={(event) => setCustomEnd(event.target.value)}
-                className="w-full"
+                className="h-12 w-full text-base"
               />
             </div>
           </div>
         )}
       </div>
 
-      {isLoading && (
-        <div className="flex justify-center items-center py-12">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600" />
+      {showLoading && (
+        <div className="flex items-center justify-center py-12">
+          <div className="h-12 w-12 animate-spin rounded-full border-b-2 border-blue-600" />
+          <span className="sr-only">Loading report</span>
         </div>
       )}
 
       {error && (
-        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mb-4">
+        <div className="mb-4 rounded border border-red-400 bg-red-100 px-4 py-3 text-red-700">
           {error}
         </div>
       )}
 
       {!isLoading && !error && rangeIncomplete && (
-        <div className="bg-gray-50 p-6 rounded-lg text-center text-gray-600">
+        <div className="rounded-lg bg-gray-50 p-6 text-center text-gray-600">
           Choose both a start and end date to view this report.
         </div>
       )}
 
-      {!isLoading && !error && !rangeIncomplete && observations.length === 0 && (
-        <div className="bg-gray-50 p-6 rounded-lg text-center text-gray-600">
-          No readings in this range.
+      {!isLoading && !error && rangeInvalid && (
+        <div className="rounded-lg bg-gray-50 p-6 text-center text-gray-600">
+          The start date must be on or before the end date.
         </div>
       )}
 
-      {!isLoading && !error && observations.length > 0 && (
+      {!isLoading && !error && rangeTooLong && (
+        <div className="rounded-lg bg-gray-50 p-6 text-center text-gray-600">
+          Choose a range of {REPORT_MAX_DAYS} days or less for a printable
+          report.
+        </div>
+      )}
+
+      {reportReady && !rangeIncomplete && !rangeInvalid && !rangeTooLong && (
         <div className="space-y-8">
-          {bloodPressureData.length > 0 && (
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-              <h2 className="text-lg font-semibold text-gray-900 mb-4">Blood Pressure</h2>
-              <div className="h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={bloodPressureData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                    <XAxis dataKey="date" />
-                    <YAxis domain={[60, 160]} />
-                    <Tooltip formatter={(value) => [`${value} mmHg`, 'Value']} />
-                    <Line
-                      type="monotone"
-                      dataKey="systolic"
-                      stroke="#3b82f6"
-                      strokeWidth={2}
-                      name="Systolic"
-                      dot={{ r: 4 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="diastolic"
-                      stroke="#ef4444"
-                      strokeWidth={2}
-                      name="Diastolic"
-                      dot={{ r: 4 }}
-                    />
-                    <Brush dataKey="date" height={30} stroke="#8884d8" />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+          {reportSnapshot && reportSnapshot.unconfirmedCount > 0 && (
+            <p
+              role="status"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-base text-amber-900"
+            >
+              {reportSnapshot.unconfirmedCount === 1
+                ? '1 reading on this device is'
+                : `${reportSnapshot.unconfirmedCount} readings on this device are`}{' '}
+              not yet saved to the server and are not included in this report.
+            </p>
           )}
 
-          {glucoseData.length > 0 && (
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-              <h2 className="text-lg font-semibold text-gray-900 mb-4">Glucose</h2>
-              <div className="h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={glucoseData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                    <XAxis dataKey="date" />
-                    <YAxis domain={[60, 200]} />
-                    <Tooltip formatter={(value) => [`${value} mg/dL`, 'Value']} />
-                    <Line
-                      type="monotone"
-                      dataKey="glucose"
-                      stroke="#10b981"
-                      strokeWidth={2}
-                      name="Glucose"
-                      dot={{ r: 4 }}
-                    />
-                    <Brush dataKey="date" height={30} stroke="#8884d8" />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
+          {observations.length === 0 ? (
+            <div className="rounded-lg bg-gray-50 p-6 text-center text-gray-600">
+              No saved readings in this range.
             </div>
-          )}
+          ) : (
+            <>
+              <section aria-labelledby="trends-heading" className="space-y-4">
+                <div>
+                  <h2
+                    id="trends-heading"
+                    className="text-xl font-semibold text-gray-900"
+                  >
+                    Trends
+                  </h2>
+                  <p className="text-sm text-gray-600">
+                    Charts use the same local dates. A break in a line means no
+                    reading was recorded, not a zero.
+                  </p>
+                </div>
 
-          {temperatureData.length > 0 && (
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-              <h2 className="text-lg font-semibold text-gray-900 mb-4">Temperature</h2>
-              <div className="h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={temperatureData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                    <XAxis dataKey="date" />
-                    <YAxis domain={[34, 42]} />
-                    <Tooltip formatter={(value) => [`${value} °C`, 'Value']} />
-                    <Line
-                      type="monotone"
-                      dataKey="temperature"
-                      stroke="#f59e0b"
-                      strokeWidth={2}
-                      name="Temperature"
-                      dot={{ r: 4 }}
-                    />
-                    <Brush dataKey="date" height={30} stroke="#8884d8" />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
+                {hasBloodPressure && (
+                  <ChartCard
+                    title="Blood pressure and pulse"
+                    note={`Systolic and diastolic in mmHg${
+                      hasPulse ? '; pulse in bpm on the right axis' : ''
+                    }.`}
+                    testId="chart-blood-pressure"
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={bloodPressureSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis
+                          dataKey="pointKey"
+                          tickFormatter={tickFormatterFor(bloodPressureSeries)}
+                          tick={{ fontSize: 12 }}
+                          minTickGap={20}
+                        />
+                        <YAxis
+                          yAxisId="bp"
+                          width={40}
+                          tick={{ fontSize: 12 }}
+                        />
+                        {hasPulse && (
+                          <YAxis
+                            yAxisId="pulse"
+                            orientation="right"
+                            width={40}
+                            tick={{ fontSize: 12 }}
+                          />
+                        )}
+                        <Tooltip labelFormatter={chartLabel} />
+                        <Line
+                          yAxisId="bp"
+                          type="monotone"
+                          dataKey="systolic"
+                          name="Systolic"
+                          stroke="#1d4ed8"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                          unit=" mmHg"
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          yAxisId="bp"
+                          type="monotone"
+                          dataKey="diastolic"
+                          name="Diastolic"
+                          stroke="#dc2626"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                          unit=" mmHg"
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                        {hasPulse && (
+                          <Line
+                            yAxisId="pulse"
+                            type="monotone"
+                            dataKey="pulse"
+                            name="Pulse"
+                            stroke="#b45309"
+                            strokeWidth={2}
+                            dot={{ r: 3 }}
+                            unit=" bpm"
+                            connectNulls={false}
+                            isAnimationActive={false}
+                          />
+                        )}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </ChartCard>
+                )}
 
-          {sleepData.length > 0 && (
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-              <h2 className="text-lg font-semibold text-gray-900 mb-4">Sleep Quality</h2>
-              <div className="h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={sleepData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                    <XAxis dataKey="date" />
-                    <YAxis domain={[1, 5]} ticks={[1, 2, 3, 4, 5]} />
-                    <Tooltip formatter={(value) => [`${value}/5`, 'Value']} />
-                    <Line
-                      type="monotone"
-                      dataKey="sleepQuality"
-                      stroke="#8b5cf6"
-                      strokeWidth={2}
-                      name="Sleep Quality"
-                      dot={{ r: 4 }}
-                    />
-                    <Brush dataKey="date" height={30} stroke="#8884d8" />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+                {hasGlucose && (
+                  <ChartCard
+                    title="Blood sugar"
+                    note="mg/dL. The tooltip and dated record show the reported context."
+                    testId="chart-glucose"
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={glucoseSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis
+                          dataKey="pointKey"
+                          tickFormatter={tickFormatterFor(glucoseSeries)}
+                          tick={{ fontSize: 12 }}
+                          minTickGap={20}
+                        />
+                        <YAxis width={44} tick={{ fontSize: 12 }} />
+                        <Tooltip
+                          labelFormatter={chartLabel}
+                          formatter={glucoseFormatter}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="glucose"
+                          name="Blood sugar"
+                          stroke="#047857"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                          unit=" mg/dL"
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </ChartCard>
+                )}
+
+                {hasTemperature && (
+                  <ChartCard
+                    title="Temperature"
+                    note="°C."
+                    testId="chart-temperature"
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={temperatureSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis
+                          dataKey="pointKey"
+                          tickFormatter={tickFormatterFor(temperatureSeries)}
+                          tick={{ fontSize: 12 }}
+                          minTickGap={20}
+                        />
+                        <YAxis
+                          domain={[34, 42]}
+                          width={36}
+                          tick={{ fontSize: 12 }}
+                        />
+                        <Tooltip labelFormatter={chartLabel} />
+                        <Line
+                          type="monotone"
+                          dataKey="temperature"
+                          name="Temperature"
+                          stroke="#ea580c"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                          unit=" °C"
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </ChartCard>
+                )}
+
+                {hasSleep && (
+                  <ChartCard
+                    title="Sleep quality"
+                    note="1 = very bad, 3 = medium, 5 = very good. Filed under the waking date."
+                    testId="chart-sleep"
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={sleepSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis
+                          dataKey="pointKey"
+                          tickFormatter={tickFormatterFor(sleepSeries)}
+                          tick={{ fontSize: 12 }}
+                          minTickGap={20}
+                        />
+                        <YAxis
+                          domain={[1, 5]}
+                          ticks={[1, 2, 3, 4, 5]}
+                          width={28}
+                          tick={{ fontSize: 12 }}
+                        />
+                        <Tooltip
+                          labelFormatter={chartLabel}
+                          formatter={sleepFormatter}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="sleepQuality"
+                          name="Sleep quality"
+                          stroke="#7c3aed"
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                          unit=" /5"
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </ChartCard>
+                )}
+              </section>
+
+              <section
+                aria-labelledby="dated-record-heading"
+                className="space-y-3"
+              >
+                <div>
+                  <h2
+                    id="dated-record-heading"
+                    className="text-xl font-semibold text-gray-900"
+                  >
+                    Dated record
+                  </h2>
+                  <p className="text-sm text-gray-600">
+                    Newest day first. Every reading keeps its exact local time,
+                    values, units and author.
+                  </p>
+                </div>
+
+                <ol className="space-y-3">
+                  {blocks.map((block: ReportBlock) =>
+                    block.kind === 'gap' ? (
+                      <li
+                        key={`gap-${block.startDateKey}-${block.endDateKey}`}
+                        className="break-inside-avoid rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4"
+                      >
+                        <p className="text-lg font-medium text-gray-800">
+                          {gapDateLabel(
+                            block.startDateKey,
+                            block.endDateKey
+                          )}
+                        </p>
+                        <p className="text-base text-gray-600">
+                          No readings recorded
+                        </p>
+                      </li>
+                    ) : (
+                      <li
+                        key={block.dateKey}
+                        className="break-inside-avoid rounded-xl border border-gray-200 bg-white p-4 shadow-sm print:shadow-none"
+                      >
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h3 className="text-lg font-semibold text-gray-900">
+                            {formatDateKeyWithYear(block.dateKey)}
+                          </h3>
+                          <span className="text-sm text-gray-500">
+                            {block.observations.length}{' '}
+                            {block.observations.length === 1
+                              ? 'reading'
+                              : 'readings'}
+                          </span>
+                        </div>
+
+                        <ul className="mt-2 divide-y divide-gray-100">
+                          {block.observations.map((observation) => {
+                            const details = readingDetails(observation);
+                            return (
+                              <li
+                                key={observation.id}
+                                className="break-inside-avoid py-3"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="text-base font-medium text-gray-900">
+                                      {details.label}
+                                    </p>
+                                    <p className="text-sm text-gray-600">
+                                      {details.timeLine}
+                                    </p>
+                                  </div>
+
+                                  <div className="shrink-0 text-right">
+                                    <p className="text-lg font-semibold text-gray-900">
+                                      {details.value}
+                                      {details.unit && (
+                                        <span className="ml-1 text-sm font-normal text-gray-600">
+                                          {details.unit}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {details.detail && (
+                                      <p className="text-sm text-gray-600">
+                                        {details.detail}
+                                      </p>
+                                    )}
+                                    {details.context && details.contextTone && (
+                                      <span
+                                        className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-sm font-medium ${contextStyles[details.contextTone]}`}
+                                      >
+                                        {details.context}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </li>
+                    )
+                  )}
+                </ol>
+              </section>
+            </>
           )}
         </div>
       )}

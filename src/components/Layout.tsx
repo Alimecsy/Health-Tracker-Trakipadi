@@ -25,7 +25,7 @@ const Layout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   return (
     <div className="min-h-screen bg-gray-50">
       {showNavigation && (
-        <header className="bg-white border-b border-gray-200">
+        <header className="bg-white border-b border-gray-200 print:hidden">
           <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
             <div className="min-w-0">
               <p className="text-xs uppercase tracking-wide text-gray-500">Caring for</p>
@@ -62,7 +62,7 @@ const Layout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
         </header>
       )}
 
-      <main className={showNavigation ? 'pb-16' : ''}>
+      <main className={showNavigation ? 'pb-16 print:pb-0' : ''}>
         {children}
       </main>
 
