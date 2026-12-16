@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
       role: 'owner',
     } as { id: string; displayName: string; role: 'owner' | 'recorder' | 'viewer' } | null,
   },
-  getObservations: vi.fn(),
+  getReportObservations: vi.fn(),
   error: vi.fn(),
 }));
 
@@ -33,7 +33,7 @@ vi.mock('../contexts/AuthContext', () => ({
 
 vi.mock('../services/healthData', () => ({
   healthDataService: {
-    getObservations: mocks.getObservations,
+    getReportObservations: mocks.getReportObservations,
   },
 }));
 
@@ -50,13 +50,40 @@ vi.mock('recharts', () => {
 
   return {
     ResponsiveContainer: Container,
-    LineChart: ({ data }: { data?: unknown }) => (
-      <div data-testid="chart-data">{JSON.stringify(data)}</div>
+    LineChart: ({
+      data,
+      margin,
+      children,
+    }: {
+      data?: unknown;
+      margin?: unknown;
+      children?: React.ReactNode;
+    }) => (
+      <div data-testid="chart-data" data-margin={JSON.stringify(margin)}>
+        {JSON.stringify(data)}
+        {children}
+      </div>
     ),
     Line: () => null,
     CartesianGrid: () => null,
-    XAxis: () => null,
-    YAxis: () => null,
+    XAxis: (props: Record<string, unknown>) => (
+      <div
+        data-testid="chart-x-axis"
+        data-axis={JSON.stringify({
+          dataKey: props.dataKey,
+          type: props.type,
+          domain: props.domain,
+          ticks: props.ticks,
+        })}
+      />
+    ),
+    YAxis: (props: Record<string, unknown>) => (
+      <div
+        data-testid="chart-y-axis"
+        data-orientation={(props.orientation as string) ?? 'left'}
+        data-width={String(props.width)}
+      />
+    ),
     Tooltip: () => null,
   };
 });
@@ -172,6 +199,15 @@ function renderPage() {
   return render(<Reports />);
 }
 
+function mockReport(
+  options: { observations?: Observation[]; unconfirmedCount?: number } = {}
+) {
+  mocks.getReportObservations.mockResolvedValue({
+    observations: options.observations ?? [],
+    unconfirmedCount: options.unconfirmedCount ?? 0,
+  });
+}
+
 function cardFor(headingText: string): HTMLElement {
   const heading = screen.getByRole('heading', { name: headingText });
   const card = heading.closest('li');
@@ -188,13 +224,13 @@ beforeEach(() => {
     },
     activeProfile: DAD_PROFILE,
   };
-  mocks.getObservations.mockReset();
+  mocks.getReportObservations.mockReset();
   mocks.error.mockReset();
 });
 
 describe('report patient binding', () => {
   it("never shows one profile's readings under another profile after an unfinished range", async () => {
-    mocks.getObservations.mockResolvedValue([DAD_READING]);
+    mockReport({ observations: [DAD_READING] });
 
     const { rerender } = renderPage();
     chooseRange('2026-12-02', '2026-12-09');
@@ -215,7 +251,7 @@ describe('report patient binding', () => {
     ).toBeTruthy();
 
     // Switch to the second profile while the custom range is still unfinished.
-    mocks.getObservations.mockResolvedValue([OWN_READING]);
+    mockReport({ observations: [OWN_READING] });
     setProfile(OWN_PROFILE);
     rerender(<Reports />);
 
@@ -238,15 +274,21 @@ describe('report patient binding', () => {
   });
 
   it('ignores a slower response from the previously active patient', async () => {
-    let resolveOld: (value: Observation[]) => void = () => undefined;
-    const oldRequest = new Promise<Observation[]>((resolve) => {
+    let resolveOld: (value: {
+      observations: Observation[];
+      unconfirmedCount: number;
+    }) => void = () => undefined;
+    const oldRequest = new Promise<{
+      observations: Observation[];
+      unconfirmedCount: number;
+    }>((resolve) => {
       resolveOld = resolve;
     });
-    mocks.getObservations.mockReturnValueOnce(oldRequest);
+    mocks.getReportObservations.mockReturnValueOnce(oldRequest);
 
     const { rerender } = renderPage();
 
-    mocks.getObservations.mockResolvedValue([OWN_READING]);
+    mockReport({ observations: [OWN_READING] });
     setProfile(OWN_PROFILE);
     rerender(<Reports />);
     chooseRange('2026-12-09', '2026-12-09');
@@ -255,7 +297,7 @@ describe('report patient binding', () => {
       expect(screen.getByTestId('chart-data').textContent).toContain('120')
     );
 
-    resolveOld([DAD_READING]);
+    resolveOld({ observations: [DAD_READING], unconfirmedCount: 0 });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -266,7 +308,7 @@ describe('report patient binding', () => {
 
   it('lets an invited viewer read the selected patient report', async () => {
     setProfile(DAD_PROFILE, 'viewer');
-    mocks.getObservations.mockResolvedValue([DAD_READING]);
+    mockReport({ observations: [DAD_READING] });
 
     renderPage();
     chooseRange('2026-12-09', '2026-12-09');
@@ -300,7 +342,7 @@ describe('acceptance fixture A: blood pressure rises from 120–130 to 150', () 
   ];
 
   it('shows when the change began and both 150 readings with timestamps', async () => {
-    mocks.getObservations.mockResolvedValue(fixtureA);
+    mockReport({ observations: fixtureA });
 
     renderPage();
     chooseRange('2026-12-01', '2026-12-09');
@@ -347,7 +389,7 @@ describe('acceptance fixture B: low sleep, rising blood pressure and a missing d
   ];
 
   it('aligns sleep and blood pressure by local date and shows the gap', async () => {
-    mocks.getObservations.mockResolvedValue(fixtureB);
+    mockReport({ observations: fixtureB });
 
     renderPage();
     chooseRange('2026-12-08', '2026-12-14');
@@ -397,14 +439,211 @@ describe('acceptance fixture B: low sleep, rising blood pressure and a missing d
     ).getByTestId('chart-data').textContent;
     expect(sleepChart).toContain('"sleepQuality":null');
     expect(sleepChart).not.toContain('"sleepQuality":0');
+
+    // A complete load enables printing; the report and print view share the
+    // same dated record and charts.
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Print report',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(false);
+  });
+});
+
+describe('report chart alignment', () => {
+  it('gives every chart the same Lagos day axis and plot bounds', async () => {
+    const rows = [
+      observation(DAD_PROFILE.id, '2026-12-10T07:00:00.000Z', 122, 78, {
+        pulse: 68,
+      }),
+      observation(DAD_PROFILE.id, '2026-12-10T19:00:00.000Z', 128, 82, {
+        pulse: 72,
+      }),
+      sleep('2026-12-10', '2026-12-10T05:30:00.000Z', 4),
+      glucose('2026-12-10T06:00:00.000Z', 96, 'fasting'),
+      observation(DAD_PROFILE.id, '2026-12-10T06:30:00.000Z', 0, 0, {
+        kind: 'temperature',
+        bpSystolic: null,
+        bpDiastolic: null,
+        pulse: null,
+        temperatureCelsius: 36.8,
+      }),
+      observation(DAD_PROFILE.id, '2026-12-11T07:00:00.000Z', 124, 80),
+      sleep('2026-12-11', '2026-12-11T05:30:00.000Z', 3),
+      observation(DAD_PROFILE.id, '2026-12-13T07:00:00.000Z', 126, 80),
+      sleep('2026-12-13', '2026-12-13T05:30:00.000Z', 2),
+    ];
+    mockReport({ observations: rows });
+
+    renderPage();
+    chooseRange('2026-12-10', '2026-12-13');
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId('chart-x-axis')).toHaveLength(4)
+    );
+
+    const expectedAxis = JSON.stringify({
+      dataKey: 'x',
+      type: 'number',
+      domain: [-0.5, 3.5],
+      ticks: [0, 1, 2, 3],
+    });
+    for (const axis of screen.getAllByTestId('chart-x-axis')) {
+      expect(axis.getAttribute('data-axis')).toBe(expectedAxis);
+    }
+
+    // Effective left/right plot bounds stay identical even though the blood
+    // pressure chart has a pulse axis on the right and the others do not.
+    for (const testId of [
+      'chart-blood-pressure',
+      'chart-glucose',
+      'chart-temperature',
+      'chart-sleep',
+    ]) {
+      const chart = screen.getByTestId(testId);
+      const line = within(chart).getByTestId('chart-data');
+      const margin = JSON.parse(line.getAttribute('data-margin') ?? '{}') as {
+        left: number;
+        right: number;
+      };
+      const yAxes = within(chart).getAllByTestId('chart-y-axis');
+      const leftAxis = yAxes.find(
+        (axis) => axis.getAttribute('data-orientation') === 'left'
+      );
+      const rightAxis = yAxes.find(
+        (axis) => axis.getAttribute('data-orientation') === 'right'
+      );
+      expect(margin.left + Number(leftAxis?.getAttribute('data-width'))).toBe(44);
+      expect(
+        margin.right + Number(rightAxis?.getAttribute('data-width') ?? 0)
+      ).toBe(44);
+    }
+
+    // Repeated BP readings keep distinct x positions in day one's slot, sleep
+    // has one point on that day, and both charts put the gap at x=2.
+    const bpSeries = JSON.parse(
+      within(screen.getByTestId('chart-blood-pressure'))
+        .getByTestId('chart-data')
+        .textContent ?? '[]'
+    ) as Array<{ dayIndex: number; x: number; systolic: number | null }>;
+    const sleepSeries = JSON.parse(
+      within(screen.getByTestId('chart-sleep'))
+        .getByTestId('chart-data')
+        .textContent ?? '[]'
+    ) as Array<{ dayIndex: number; x: number; sleepQuality: number | null }>;
+    const bpDayOne = bpSeries.filter((point) => point.dayIndex === 0);
+    expect(bpDayOne).toHaveLength(2);
+    expect(bpDayOne[0].x).not.toBe(bpDayOne[1].x);
+    expect(
+      sleepSeries.filter((point) => point.dayIndex === 0)
+    ).toHaveLength(1);
+    expect(sleepSeries.find((point) => point.dayIndex === 0)?.x).toBe(0);
+    expect(bpSeries.find((point) => point.dayIndex === 2)).toMatchObject({
+      x: 2,
+      systolic: null,
+    });
+    expect(sleepSeries.find((point) => point.dayIndex === 2)).toMatchObject({
+      x: 2,
+      sleepQuality: null,
+    });
+  });
+});
+
+describe('report availability', () => {
+  it('keeps a 30-day report unavailable offline after only one week was cached', async () => {
+    mocks.getReportObservations.mockRejectedValue(
+      new Error(
+        'Connect to the internet to load the full date range. Dates that were not loaded are not shown as days without readings.'
+      )
+    );
+
+    renderPage();
+    chooseRange('2026-12-01', '2026-12-30');
+
+    await screen.findByRole('heading', { name: 'Report unavailable' });
+    expect(
+      screen.getByText(
+        /Connect to the internet to load the full date range/
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Tue 1 Dec – Wed 30 Dec 2026: these dates are unavailable, not confirmed days without readings\./
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText('No saved readings in this range.')).toBeNull();
+    expect(screen.queryByText('No readings recorded')).toBeNull();
+    expect(screen.queryByTestId('chart-data')).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Print report',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
+    expect(mocks.error).toHaveBeenCalledWith('Could not load the health report');
+  });
+
+  it('keeps the report unavailable when the network fails instead of using partial cache', async () => {
+    mocks.getReportObservations.mockRejectedValue(
+      new Error(
+        'The server could not be reached to load the full date range. Dates that were not loaded are not shown as days without readings.'
+      )
+    );
+
+    renderPage();
+    chooseRange('2026-12-01', '2026-12-30');
+
+    await screen.findByRole('heading', { name: 'Report unavailable' });
+    expect(
+      screen.getByText(/The server could not be reached to load the full date range/)
+    ).toBeTruthy();
+    expect(screen.queryByText('No readings recorded')).toBeNull();
+    expect(screen.queryByTestId('chart-data')).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Print report',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
+  });
+
+  it('refuses to print an incomplete paginated load', async () => {
+    mocks.getReportObservations.mockRejectedValue(
+      new Error(
+        'The full date range could not be loaded. Dates that were not loaded are not shown as days without readings.'
+      )
+    );
+
+    renderPage();
+    chooseRange('2026-12-01', '2026-12-30');
+
+    await screen.findByRole('heading', { name: 'Report unavailable' });
+    expect(
+      screen.getByText(/The full date range could not be loaded/)
+    ).toBeTruthy();
+    expect(screen.queryByText('No saved readings in this range.')).toBeNull();
+    expect(screen.queryByText('No readings recorded')).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Print report',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
   });
 });
 
 describe('report trust and correction', () => {
   it('refreshes the report with corrected values', async () => {
-    mocks.getObservations.mockResolvedValue([
-      observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 150, 95),
-    ]);
+    mockReport({
+      observations: [
+        observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 150, 95),
+      ],
+    });
 
     const { unmount } = renderPage();
     chooseRange('2026-12-09', '2026-12-09');
@@ -412,9 +651,11 @@ describe('report trust and correction', () => {
 
     // Returning to the report after a correction shows the new saved values only.
     unmount();
-    mocks.getObservations.mockResolvedValue([
-      observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 138, 88),
-    ]);
+    mockReport({
+      observations: [
+        observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 138, 88),
+      ],
+    });
 
     renderPage();
     chooseRange('2026-12-09', '2026-12-09');
@@ -424,14 +665,7 @@ describe('report trust and correction', () => {
   });
 
   it('flags unsynced local readings instead of printing them as saved history', async () => {
-    const pending = observation(
-      DAD_PROFILE.id,
-      '2026-12-09T10:00:00.000Z',
-      199,
-      110,
-      { id: 'local_client-1', clientObservationId: 'client-1' }
-    );
-    mocks.getObservations.mockResolvedValue([DAD_READING, pending]);
+    mockReport({ observations: [DAD_READING], unconfirmedCount: 1 });
 
     renderPage();
     chooseRange('2026-12-09', '2026-12-09');
@@ -448,17 +682,19 @@ describe('report trust and correction', () => {
   });
 
   it('rejects an inverted custom range without fetching', async () => {
-    mocks.getObservations.mockResolvedValue([DAD_READING]);
+    mockReport({ observations: [DAD_READING] });
 
     renderPage();
-    await waitFor(() => expect(mocks.getObservations).toHaveBeenCalledTimes(1));
-    mocks.getObservations.mockClear();
+    await waitFor(() =>
+      expect(mocks.getReportObservations).toHaveBeenCalledTimes(1)
+    );
+    mocks.getReportObservations.mockClear();
 
     chooseRange('2026-12-10', '2026-12-09');
 
     expect(
       screen.getByText('The start date must be on or before the end date.')
     ).toBeTruthy();
-    expect(mocks.getObservations).not.toHaveBeenCalled();
+    expect(mocks.getReportObservations).not.toHaveBeenCalled();
   });
 });

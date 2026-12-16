@@ -5,8 +5,11 @@ const { observationSchema, parseDateRange } = require('../lib/validation');
 const { canModifyObservation, isUuid, requireWriteAccess } = require('../lib/access');
 const { observationFromRow } = require('../lib/serializers');
 const {
+  DEFAULT_PAGE_LIMIT,
+  MAX_PAGE_LIMIT,
+  decodeCursor,
   getObservationRow,
-  listObservationRows,
+  listObservationRowsPage,
   insertObservation,
   updateObservationRow,
   deleteObservationRow,
@@ -26,14 +29,49 @@ router.get(
       throw new HttpError(400, 'Unknown observation kind', 'invalid_kind');
     }
 
-    const observations = await listObservationRows(req.profile.id, {
+    let limit = DEFAULT_PAGE_LIMIT;
+    if (req.query.limit !== undefined) {
+      const raw = String(req.query.limit);
+      const parsed = Number(raw);
+      if (
+        !/^\d+$/.test(raw) ||
+        !Number.isSafeInteger(parsed) ||
+        parsed < 1 ||
+        parsed > MAX_PAGE_LIMIT
+      ) {
+        throw new HttpError(
+          400,
+          `limit must be between 1 and ${MAX_PAGE_LIMIT}`,
+          'invalid_limit'
+        );
+      }
+      limit = parsed;
+    }
+
+    let cursor = null;
+    if (req.query.cursor !== undefined) {
+      cursor = decodeCursor(String(req.query.cursor));
+      if (!cursor) {
+        throw new HttpError(400, 'Invalid pagination cursor', 'invalid_cursor');
+      }
+    }
+
+    const page = await listObservationRowsPage(req.profile.id, {
       start,
       end,
       kind,
-      limit: 500,
+      limit,
+      cursor,
     });
 
-    res.json({ observations });
+    res.json({
+      observations: page.observations,
+      pagination: {
+        limit,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      },
+    });
   })
 );
 

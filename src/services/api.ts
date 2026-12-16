@@ -151,13 +151,26 @@ function observationQuery(range: {
   startDate?: string;
   endDate?: string;
   kind?: string;
+  limit?: number;
+  cursor?: string;
 }): string {
   const params = new URLSearchParams();
   if (range.startDate) params.set('startDate', range.startDate);
   if (range.endDate) params.set('endDate', range.endDate);
   if (range.kind) params.set('kind', range.kind);
+  if (range.limit !== undefined) params.set('limit', String(range.limit));
+  if (range.cursor) params.set('cursor', range.cursor);
   const query = params.toString();
   return query ? `?${query}` : '';
+}
+
+export interface ObservationListResponse {
+  observations: Observation[];
+  pagination?: {
+    limit: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  };
 }
 
 export const api = {
@@ -187,9 +200,15 @@ export const api = {
 
   listObservations: (
     profileId: string,
-    range: { startDate?: string; endDate?: string; kind?: string } = {}
+    range: {
+      startDate?: string;
+      endDate?: string;
+      kind?: string;
+      limit?: number;
+      cursor?: string;
+    } = {}
   ) =>
-    request<{ observations: Observation[] }>(
+    request<ObservationListResponse>(
       `/profiles/${profileId}/observations${observationQuery(range)}`
     ),
 

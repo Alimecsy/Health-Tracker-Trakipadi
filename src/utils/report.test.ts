@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Observation } from '../types';
 import {
+  buildChartScale,
   buildChartSeries,
   buildReportBlocks,
   buildReportDays,
+  chartTickLabel,
   dayCountBetween,
   dateKeysBetween,
   gapDateLabel,
@@ -144,8 +146,12 @@ describe('dated report model', () => {
     const series = buildChartSeries(days, 'blood_pressure');
 
     expect(series).toHaveLength(4);
-    // Each point gets a unique axis key so two same-day readings stay separate.
+    // Each point gets a stable key, and repeated readings keep distinct x
+    // positions inside their day's shared slot.
     expect(new Set(series.map((point) => point.pointKey)).size).toBe(4);
+    expect(series[0].dayIndex).toBe(0);
+    expect(series[1].dayIndex).toBe(0);
+    expect(series[0].x).not.toBe(series[1].x);
     expect(series.map((point) => point.dateLabel)).toEqual([
       '10 Dec',
       '10 Dec',
@@ -225,6 +231,95 @@ describe('dated report model', () => {
       sleepLabel: 'Bad',
       timeLabel: '07:30',
     });
+  });
+
+  it('uses one shared Lagos calendar scale across BP and sleep charts with gaps', () => {
+    const days = buildReportDays(
+      [
+        // Two blood-pressure readings on day one, one sleep score per day,
+        // then a full day with no reading, then another day.
+        bloodPressure('2026-12-10T07:00:00.000Z', 122, 78, 68),
+        bloodPressure('2026-12-10T19:00:00.000Z', 128, 82, 72),
+        sleep('2026-12-10', '2026-12-10T05:30:00.000Z', 4),
+        bloodPressure('2026-12-11T07:00:00.000Z', 124, 80, 70),
+        sleep('2026-12-11', '2026-12-11T05:30:00.000Z', 3),
+        bloodPressure('2026-12-13T07:00:00.000Z', 126, 80, 70),
+        sleep('2026-12-13', '2026-12-13T05:30:00.000Z', 2),
+      ],
+      '2026-12-10',
+      '2026-12-13'
+    );
+    const scale = buildChartScale(days);
+    const bp = buildChartSeries(days, 'blood_pressure');
+    const sleepSeries = buildChartSeries(days, 'sleep_quality');
+
+    expect(scale.dateKeys).toEqual([
+      '2026-12-10',
+      '2026-12-11',
+      '2026-12-12',
+      '2026-12-13',
+    ]);
+    expect(scale.domain).toEqual([-0.5, 3.5]);
+    expect(scale.ticks).toEqual([0, 1, 2, 3]);
+    expect(chartTickLabel(scale, 0)).toBe('10 Dec');
+    expect(chartTickLabel(scale, 3)).toBe('13 Dec');
+    expect(chartTickLabel(scale, 1.5)).toBe('');
+
+    // Day one has two distinct BP points inside the same day slot, while the
+    // sleep chart has one point for that day. Both charts place day one at the
+    // same calendar position rather than the BP chart widening it.
+    const bpDayOne = bp.filter((point) => point.dayIndex === 0);
+    expect(bpDayOne).toHaveLength(2);
+    expect(bpDayOne[0].x).not.toBe(bpDayOne[1].x);
+    expect(bpDayOne.every((point) => Math.abs(point.x) <= 0.5)).toBe(true);
+    const sleepDayOne = sleepSeries.filter((point) => point.dayIndex === 0);
+    expect(sleepDayOne).toHaveLength(1);
+    expect(sleepDayOne[0].x).toBe(0);
+
+    // The gap on 12 December is an identical null point at x=2 in both series.
+    const bpGap = bp.find((point) => point.dayIndex === 2);
+    const sleepGap = sleepSeries.find((point) => point.dayIndex === 2);
+    expect(bpGap).toMatchObject({
+      dateKey: '2026-12-12',
+      x: 2,
+      systolic: null,
+      diastolic: null,
+      pulse: null,
+    });
+
+  it('spaces short-range ticks so phone labels do not collide', () => {
+    const startKey = '2026-12-10';
+    const endKey = '2026-12-16';
+    const days = buildReportDays([], startKey, endKey);
+    const scale = buildChartScale(days);
+
+    expect(scale.dateKeys).toHaveLength(7);
+    expect(scale.ticks).toEqual([0, 2, 4, 6]);
+    expect(scale.ticks[0]).toBe(0);
+    expect(scale.ticks[scale.ticks.length - 1]).toBe(6);
+    for (let index = 1; index < scale.ticks.length; index += 1) {
+      expect(scale.ticks[index] - scale.ticks[index - 1]).toBeGreaterThanOrEqual(2);
+    }
+    expect(scale.ticks.map((tick) => chartTickLabel(scale, tick))).toEqual([
+      '10 Dec',
+      '12 Dec',
+      '14 Dec',
+      '16 Dec',
+    ]);
+  });
+    expect(sleepGap).toMatchObject({
+      dateKey: '2026-12-12',
+      x: 2,
+      sleepQuality: null,
+      sleepLabel: null,
+    });
+
+    // Later days line up at the same x in both charts despite day one having
+    // an extra BP reading.
+    expect(bp.find((point) => point.dayIndex === 1)?.x).toBe(1);
+    expect(sleepSeries.find((point) => point.dayIndex === 1)?.x).toBe(1);
+    expect(bp.find((point) => point.dayIndex === 3)?.x).toBe(3);
+    expect(sleepSeries.find((point) => point.dayIndex === 3)?.x).toBe(3);
   });
 
   it('counts days and labels single, same-year and cross-year ranges', () => {

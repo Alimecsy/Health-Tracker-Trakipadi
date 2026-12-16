@@ -25,8 +25,11 @@ export type ReportBlock =
   | { kind: 'gap'; startDateKey: string; endDateKey: string };
 
 export interface ReportChartPoint {
-  /** Unique x-axis key so repeated readings on one day get their own slot. */
+  /** Stable key for tooltips and lists; not the shared x-axis scale. */
   pointKey: string;
+  /** Shared numeric position on the Lagos calendar day scale. */
+  x: number;
+  dayIndex: number;
   dateKey: string;
   dateLabel: string;
   fullDateLabel: string;
@@ -39,6 +42,13 @@ export interface ReportChartPoint {
   temperature: number | null;
   sleepQuality: number | null;
   sleepLabel: string | null;
+}
+
+export interface ReportChartScale {
+  dateKeys: string[];
+  /** Shared number-axis bounds so every chart plots the same days identically. */
+  domain: [number, number];
+  ticks: number[];
 }
 
 /** Number of calendar days in an inclusive range, or 0 when it is inverted. */
@@ -161,9 +171,74 @@ export function hasKindReadings(
   );
 }
 
-function emptyChartPoint(dateKey: string): ReportChartPoint {
+function evenlySpacedIndexes(dayCount: number, tickCount: number): number[] {
+  if (tickCount <= 1) return [0];
+  return Array.from({ length: tickCount }, (_, tick) =>
+    Math.round((tick * (dayCount - 1)) / (tickCount - 1))
+  );
+}
+
+function chartTickIndexes(dayCount: number, maxTicks = 5): number[] {
+  if (dayCount <= 0) return [];
+  if (dayCount <= 4) {
+    return Array.from({ length: dayCount }, (_, index) => index);
+  }
+
+  // On a narrow phone chart, labels on neighbouring days collide. Prefer the
+  // largest evenly spaced set (up to maxTicks) whose ticks are at least two
+  // calendar days apart; both endpoints stay labelled.
+  for (let tickCount = Math.min(maxTicks, dayCount); tickCount >= 2; tickCount -= 1) {
+    const indexes = evenlySpacedIndexes(dayCount, tickCount);
+    const spaced = indexes.every(
+      (index, position) =>
+        position === 0 || index - indexes[position - 1] >= 2
+    );
+    if (spaced) return indexes;
+  }
+
+  return [0, dayCount - 1];
+}
+
+/**
+ * All charts share this scale from the same Lagos calendar day list. A day
+ * occupies one integer slot; repeated readings spread slightly within that
+ * slot instead of widening the day or shifting later days out of alignment.
+ */
+export function buildChartScale(days: ReportDay[]): ReportChartScale {
+  const dateKeys = days.map((day) => day.dateKey);
+  const lastIndex = Math.max(dateKeys.length - 1, 0);
+  return {
+    dateKeys,
+    domain: [-0.5, lastIndex + 0.5],
+    ticks: chartTickIndexes(dateKeys.length),
+  };
+}
+
+/** Format a shared numeric tick back into its local calendar date label. */
+export function chartTickLabel(
+  scale: ReportChartScale,
+  value: unknown
+): string {
+  const index = Number(value);
+  if (!Number.isInteger(index)) return '';
+  const dateKey = scale.dateKeys[index];
+  return dateKey ? formatShortDateKey(dateKey) : '';
+}
+
+function withinDayOffset(index: number, count: number): number {
+  if (count <= 1) return 0;
+  const step = Math.min(0.3, 0.6 / (count - 1));
+  return (index - (count - 1) / 2) * step;
+}
+
+function emptyChartPoint(
+  dateKey: string,
+  dayIndex: number
+): ReportChartPoint {
   return {
     pointKey: `gap-${dateKey}`,
+    x: dayIndex,
+    dayIndex,
     dateKey,
     dateLabel: formatShortDateKey(dateKey),
     fullDateLabel: formatDateKeyWithYear(dateKey),
@@ -181,10 +256,14 @@ function emptyChartPoint(dateKey: string): ReportChartPoint {
 
 function chartPoint(
   observation: Observation,
-  dateKey: string
+  dateKey: string,
+  dayIndex: number,
+  x: number
 ): ReportChartPoint {
   return {
     pointKey: observation.id,
+    x,
+    dayIndex,
     dateKey,
     dateLabel: formatShortDateKey(dateKey),
     fullDateLabel: formatDateKeyWithYear(dateKey),
@@ -204,24 +283,32 @@ function chartPoint(
 }
 
 /**
- * Chart points use real readings, so multiple readings on one day are kept.
- * A day with no reading contributes one all-null point: the line breaks
- * there instead of joining across the gap or dropping to zero.
+ * Chart points use the shared calendar x position. Repeated readings on one
+ * day stay distinct within that day's slot. A day with no reading contributes
+ * one all-null point at the day's position, breaking the line across a gap
+ * instead of joining it or plotting a zero.
  */
 export function buildChartSeries(
   days: ReportDay[],
   kind: ObservationKind
 ): ReportChartPoint[] {
-  return days.flatMap((day) => {
+  return days.flatMap((day, dayIndex) => {
     const readings = day.observations.filter(
       (observation) => observation.kind === kind
     );
 
     if (readings.length === 0) {
-      return [emptyChartPoint(day.dateKey)];
+      return [emptyChartPoint(day.dateKey, dayIndex)];
     }
 
-    return readings.map((observation) => chartPoint(observation, day.dateKey));
+    return readings.map((observation, index) =>
+      chartPoint(
+        observation,
+        day.dateKey,
+        dayIndex,
+        dayIndex + withinDayOffset(index, readings.length)
+      )
+    );
   });
 }
 
