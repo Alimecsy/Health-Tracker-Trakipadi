@@ -14,6 +14,23 @@ const createProfileSchema = z
   })
   .strict();
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function isRealDateOnly(value) {
+  if (typeof value !== 'string' || !DATE_ONLY.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+const wakingDate = z
+  .string()
+  .refine(isRealDateOnly, 'Waking date must be a real date in YYYY-MM-DD form');
+
+const glucoseMealContext = z
+  .enum(['fasting', 'has_eaten'])
+  .nullish()
+  .transform((value) => value ?? null);
+
 const commonObservationFields = {
   measuredAt: z.string().datetime({ offset: true }),
   notes: z.string().trim().max(1000).nullish().transform((value) => (value ? value : null)),
@@ -35,7 +52,7 @@ const glucoseObservation = z
     kind: z.literal('glucose'),
     ...commonObservationFields,
     glucose: z.number().min(20).max(600),
-    glucoseMealContext: z.string().trim().min(1).max(200).nullish(),
+    glucoseMealContext,
   })
   .strict();
 
@@ -51,6 +68,9 @@ const sleepQualityObservation = z
   .object({
     kind: z.literal('sleep_quality'),
     ...commonObservationFields,
+    // measuredAt is when the entry was captured; wakingDate is the morning
+    // the reported night belongs to. They are deliberately separate.
+    wakingDate,
     sleepQuality: z.number().int().min(1).max(5),
   })
   .strict();
@@ -72,19 +92,21 @@ const observationSchema = z
     }
   });
 
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-
 function parseBoundary(value, endOfDay, label) {
   if (typeof value !== 'string' || value.length === 0) {
     throw new HttpError(400, `Invalid ${label}`, 'invalid_date_range');
   }
 
   if (DATE_ONLY.test(value)) {
-    const start = new Date(`${value}T00:00:00.000Z`);
-    if (Number.isNaN(start.getTime()) || start.toISOString().slice(0, 10) !== value) {
+    if (!isRealDateOnly(value)) {
       throw new HttpError(400, `Invalid ${label}`, 'invalid_date_range');
     }
-    return endOfDay ? new Date(`${value}T23:59:59.999Z`) : start;
+    // A date-only filter means that calendar day in the pilot's zone. The
+    // client sends exact ISO boundaries, but this keeps direct API callers on
+    // the same local-day semantics instead of shifting by the UTC offset.
+    return endOfDay
+      ? new Date(`${value}T23:59:59.999+01:00`)
+      : new Date(`${value}T00:00:00+01:00`);
   }
 
   const date = new Date(value);

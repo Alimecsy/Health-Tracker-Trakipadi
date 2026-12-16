@@ -193,17 +193,32 @@ export const api = {
       `/profiles/${profileId}/observations${observationQuery(range)}`
     ),
 
+  getObservation: (profileId: string, observationId: string) =>
+    request<{ observation: Observation }>(
+      `/profiles/${profileId}/observations/${observationId}`
+    ),
+
   createObservation: (profileId: string, input: ObservationInput) =>
     request<{ observation: Observation }>(`/profiles/${profileId}/observations`, {
       method: 'POST',
       body: input,
     }),
 
-  updateObservation: (profileId: string, observationId: string, input: ObservationInput) =>
-    request<{ observation: Observation }>(
-      `/profiles/${profileId}/observations/${observationId}`,
+  updateObservation: (
+    profileId: string,
+    observationId: string,
+    input: ObservationInput,
+    options: { expectedVersion?: number } = {}
+  ) => {
+    const query =
+      options.expectedVersion === undefined
+        ? ''
+        : `?expectedVersion=${options.expectedVersion}`;
+    return request<{ observation: Observation }>(
+      `/profiles/${profileId}/observations/${observationId}${query}`,
       { method: 'PUT', body: input }
-    ),
+    );
+  },
 
   deleteObservation: (profileId: string, observationId: string) =>
     request<void>(`/profiles/${profileId}/observations/${observationId}`, {

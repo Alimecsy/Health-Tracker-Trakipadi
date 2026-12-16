@@ -1,6 +1,19 @@
-import { Observation, ObservationInput, PatientProfile } from '../types';
+import {
+  Observation,
+  ObservationInput,
+  ObservationSyncState,
+  PatientProfile,
+} from '../types';
 import { api, ApiError } from './api';
-import { OfflineManager, SyncResult } from './offlineManager';
+import { conflictMessageFor, OfflineManager, SyncResult } from './offlineManager';
+import { dateKeyInZone } from '../utils/time';
+
+export interface ObservationStatus {
+  state: ObservationSyncState;
+  error: string | null;
+  /** True when the queued correction needs an explicit choice against a saved version. */
+  conflict?: boolean;
+}
 
 interface ReadingContext {
   accountId: string;
@@ -12,7 +25,25 @@ interface DateRange {
   endDate?: string;
 }
 
+function boundaryDateKey(value: string): string {
+  // A date-only boundary is already a calendar day; an ISO boundary is an
+  // instant whose Lagos calendar day decides the filter.
+  return value.length === 10 ? value : dateKeyInZone(value);
+}
+
 function isWithinRange(observation: Observation, range: DateRange): boolean {
+  if (observation.kind === 'sleep_quality' && observation.wakingDate) {
+    // Sleep belongs to the morning it describes, not the moment it was
+    // entered. A catch-up entry must still appear in the right day's report.
+    if (range.startDate && observation.wakingDate < boundaryDateKey(range.startDate)) {
+      return false;
+    }
+    if (range.endDate && observation.wakingDate > boundaryDateKey(range.endDate)) {
+      return false;
+    }
+    return true;
+  }
+
   const measured = new Date(observation.measuredAt).getTime();
   if (range.startDate) {
     const start =
@@ -47,10 +78,16 @@ export const healthDataService = {
       const { observations } = await api.listObservations(context.profileId, range);
       try {
         OfflineManager.cacheObservations(context.accountId, context.profileId, observations);
+        // Return the merged cache: a reading that could not upload must stay
+        // on Today with its entered values until it is retried or discarded.
+        return OfflineManager.getCachedObservations(
+          context.accountId,
+          context.profileId
+        ).filter((observation) => isWithinRange(observation, range));
       } catch {
         // A full device cache must not hide readings the server just returned.
+        return observations;
       }
-      return observations;
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         // A successful sign-in can outlive a revoked membership. Drop the
@@ -101,7 +138,10 @@ export const healthDataService = {
       return observation;
     } catch (error) {
       if (error instanceof ApiError && error.status === 0) {
-        return this.queueOffline(context, queuedInput);
+        // The request may have committed before its response was lost. Keep the
+        // submitted revision on the queued write so a later retry can recognise
+        // that server row as ours and reconcile a correction instead of losing it.
+        return this.queueOffline(context, queuedInput, { submitted: true });
       }
       if (error instanceof ApiError && error.status === 404) {
         OfflineManager.notifyAccessRevoked(context.accountId, context.profileId);
@@ -110,10 +150,244 @@ export const healthDataService = {
     }
   },
 
-  queueOffline(context: ReadingContext, input: ObservationInput): Observation {
+  /**
+   * Correct a reading. A queued reading is corrected in place, keeping its
+   * client id so a later upload cannot create a duplicate. A saved reading
+   * needs a connection, because edits are not queued in this stage.
+   */
+  async updateObservation(
+    context: ReadingContext,
+    observation: Observation,
+    input: ObservationInput
+  ): Promise<Observation> {
+    if (observation.id.startsWith('local_')) {
+      const clientObservationId = observation.clientObservationId;
+      if (!clientObservationId) {
+        throw new Error('This reading cannot be corrected.');
+      }
+
+      const write = OfflineManager.getPendingWrite(
+        context.accountId,
+        clientObservationId
+      );
+      if (!write || write.profileId !== context.profileId) {
+        throw new Error('This reading is no longer waiting to sync.');
+      }
+
+      OfflineManager.updatePendingWrite(
+        context.accountId,
+        clientObservationId,
+        input
+      );
+
+      const pending = OfflineManager.asPendingObservation(
+        context.accountId,
+        context.profileId,
+        { ...input, clientObservationId }
+      );
+
+      try {
+        OfflineManager.appendCachedObservation(
+          context.accountId,
+          context.profileId,
+          pending
+        );
+      } catch {
+        // The corrected queue entry is durable; the display cache is best effort.
+      }
+
+      return pending;
+    }
+
+    if (!OfflineManager.isOnline()) {
+      throw new Error(
+        'Connect to the internet to change a saved reading. Your correction has not been lost.'
+      );
+    }
+
+    const { observation: updated } = await api.updateObservation(
+      context.profileId,
+      observation.id,
+      input,
+      observation.version === undefined
+        ? {}
+        : { expectedVersion: observation.version }
+    );
+
+    try {
+      OfflineManager.appendCachedObservation(
+        context.accountId,
+        context.profileId,
+        updated
+      );
+    } catch {
+      // The server has the correction; the local cache is best effort.
+    }
+
+    return updated;
+  },
+
+  /**
+   * Retry one queued reading after checking current membership. This uses the
+   * same revision-aware upload as reconnect sync, so a correction made while
+   * an older upload is in flight or after a lost response is never discarded.
+   */
+  async retryObservation(
+    context: ReadingContext,
+    observation: Observation
+  ): Promise<Observation> {
+    const clientObservationId = observation.clientObservationId;
+    if (!clientObservationId) {
+      throw new Error('This reading is no longer waiting to sync.');
+    }
+
+    const write = OfflineManager.getPendingWrite(
+      context.accountId,
+      clientObservationId
+    );
+
+    if (!write || write.profileId !== context.profileId) {
+      throw new Error('This reading is no longer waiting to sync.');
+    }
+
+    if (write.conflict) {
+      throw new Error(conflictMessageFor(write.conflict.serverObservation));
+    }
+
+    if (!OfflineManager.isOnline()) {
+      throw new Error('Connect to the internet to retry this reading.');
+    }
+
+    OfflineManager.unblockPendingWrite(context.accountId, write.id);
+
+    let profiles: PatientProfile[];
+    try {
+      ({ profiles } = await api.listProfiles());
+    } catch (error) {
+      OfflineManager.blockPendingWrite(
+        context.accountId,
+        write.id,
+        error instanceof Error ? error.message : 'Could not check access'
+      );
+      throw error;
+    }
+
+    const outcome = await OfflineManager.uploadPendingWrite(
+      context.accountId,
+      write.id,
+      profiles,
+      { blockOnError: true }
+    );
+
+    if (outcome.state === 'synced' && outcome.observation) {
+      return outcome.observation;
+    }
+
+    throw new Error(outcome.error ?? 'Could not save the reading');
+  },
+
+  /**
+   * Resolve a visible conflict after the user chooses which version to keep.
+   * Keeping the local correction re-reads the newest saved version first and
+   * uses its optimistic version guard so a later edit still cannot be lost.
+   */
+  async resolveObservationConflict(
+    context: ReadingContext,
+    observation: Observation,
+    choice: 'keep_local' | 'keep_saved'
+  ): Promise<Observation> {
+    const clientObservationId = observation.clientObservationId;
+    if (!clientObservationId) {
+      throw new Error('This reading is no longer waiting to sync.');
+    }
+
+    const write = OfflineManager.getPendingWrite(
+      context.accountId,
+      clientObservationId
+    );
+    if (!write || write.profileId !== context.profileId) {
+      throw new Error('This reading is no longer waiting to sync.');
+    }
+    if (!write.conflict) {
+      throw new Error('This reading has no conflict to resolve.');
+    }
+
+    if (choice === 'keep_saved') {
+      return OfflineManager.resolveConflictWithServer(context.accountId, write.id);
+    }
+
+    if (!OfflineManager.isOnline()) {
+      throw new Error('Connect to the internet to save your change.');
+    }
+
+    const { profiles } = await api.listProfiles();
+
+    const outcome = await OfflineManager.resolveConflictKeepLocal(
+      context.accountId,
+      write.id,
+      profiles
+    );
+    if (outcome.state === 'synced' && outcome.observation) {
+      return outcome.observation;
+    }
+    throw new Error(outcome.error ?? 'Could not save the correction');
+  },
+
+  /** Remove a reading that could not be saved, after the user confirms. */
+  discardObservation(context: ReadingContext, observation: Observation): void {
+    const clientObservationId = observation.clientObservationId;
+
+    if (clientObservationId) {
+      const write = OfflineManager.getPendingWrite(
+        context.accountId,
+        clientObservationId
+      );
+      if (write && write.profileId === context.profileId) {
+        OfflineManager.discardPendingWrite(context.accountId, write.id);
+      }
+
+      OfflineManager.removeCachedObservation(
+        context.accountId,
+        context.profileId,
+        clientObservationId
+      );
+    }
+  },
+
+  /** Saved, waiting to sync, or failed with a reason. */
+  getStatus(accountId: string, observation: Observation): ObservationStatus {
+    const clientObservationId = observation.clientObservationId;
+    if (!clientObservationId) return { state: 'saved', error: null };
+
+    const write = OfflineManager.getPendingWrite(accountId, clientObservationId);
+    if (!write) return { state: 'saved', error: null };
+
+    if (write.conflict) {
+      return {
+        state: 'failed',
+        error: conflictMessageFor(write.conflict.serverObservation),
+        conflict: true,
+      };
+    }
+
+    return write.blockedReason
+      ? { state: 'failed', error: write.blockedReason }
+      : { state: 'pending', error: null };
+  },
+
+  queueOffline(
+    context: ReadingContext,
+    input: ObservationInput,
+    options: { submitted?: boolean } = {}
+  ): Observation {
     // The queue write is the durable save. If storage refuses it, the error
     // propagates and the form keeps its values for a retry.
-    OfflineManager.queueWrite(context.accountId, context.profileId, input);
+    OfflineManager.queueWrite(
+      context.accountId,
+      context.profileId,
+      input,
+      options
+    );
 
     const pending = OfflineManager.asPendingObservation(
       context.accountId,
@@ -162,7 +436,11 @@ export const healthDataService = {
     return { profiles, ...result };
   },
 
-  getPendingCount(accountId: string): number {
-    return OfflineManager.getPendingCount(accountId);
+  getPendingCount(accountId: string, profileId?: string): number {
+    return OfflineManager.getPendingCount(accountId, profileId);
+  },
+
+  getFailedCount(accountId: string, profileId?: string): number {
+    return OfflineManager.getFailedCount(accountId, profileId);
   },
 };

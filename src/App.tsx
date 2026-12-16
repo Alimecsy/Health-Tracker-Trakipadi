@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import TrackVitals from './pages/TrackVitals';
+import EditReading from './pages/EditReading';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -36,6 +37,14 @@ function AppShell() {
             path="/track-vitals"
             element={
               <TrackVitals
+                key={`${user.id}:${activeProfile?.id ?? 'no-profile'}`}
+              />
+            }
+          />
+          <Route
+            path="/readings/:observationId"
+            element={
+              <EditReading
                 key={`${user.id}:${activeProfile?.id ?? 'no-profile'}`}
               />
             }

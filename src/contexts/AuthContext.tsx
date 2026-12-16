@@ -199,6 +199,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveProfileId((current) =>
           pickActiveProfileId(user.id, result.profiles, current)
         );
+
+        // Today's list must show uploads and role changes as soon as a
+        // reconnect sync finishes, without a manual reload.
+        window.dispatchEvent(new Event('health:sync-complete'));
       } catch {
         // Offline or session expired: keep the queue and try again on reconnect.
       }

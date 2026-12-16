@@ -8,15 +8,15 @@ const Navigation: React.FC = () => {
   const { logout } = useAuth();
 
   const navItems = [
-    { path: '/', label: 'Dashboard', icon: HeartPulse },
-    { path: '/track-vitals', label: 'Track Vitals', icon: Activity },
+    { path: '/', label: 'Today', icon: HeartPulse },
+    { path: '/track-vitals', label: 'Record', icon: Activity },
     { path: '/reports', label: 'Reports', icon: FileText },
     { path: '/settings', label: 'Settings', icon: Settings },
   ];
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-10">
-      <div className="flex justify-around items-center py-3">
+      <div className="flex items-center justify-around py-2">
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = pathname === item.path;
@@ -24,19 +24,21 @@ const Navigation: React.FC = () => {
             <Link
               key={item.path}
               to={item.path}
-              className={`flex flex-col items-center px-4 py-2 rounded-lg ${isActive ? 'text-blue-600' : 'text-gray-500'}`}
+              className={`flex min-h-[56px] flex-col items-center justify-center rounded-lg px-3 py-1 ${
+                isActive ? 'text-blue-700' : 'text-gray-600'
+              }`}
             >
-              <Icon size={24} className={isActive ? 'text-blue-600' : 'text-gray-500'} />
-              <span className="text-xs mt-1">{item.label}</span>
+              <Icon size={26} className={isActive ? 'text-blue-700' : 'text-gray-600'} />
+              <span className="mt-1 text-sm font-medium">{item.label}</span>
             </Link>
           );
         })}
         <button
           onClick={logout}
-          className="flex flex-col items-center px-4 py-2 rounded-lg text-gray-500"
+          className="flex min-h-[56px] flex-col items-center justify-center rounded-lg px-3 py-1 text-gray-600"
         >
-          <LogOut size={24} />
-          <span className="text-xs mt-1">Logout</span>
+          <LogOut size={26} />
+          <span className="mt-1 text-sm font-medium">Logout</span>
         </button>
       </div>
     </nav>
