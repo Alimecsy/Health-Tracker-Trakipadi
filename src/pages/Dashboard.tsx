@@ -155,6 +155,22 @@ const Dashboard: React.FC = () => {
     void loadReadings();
   };
 
+  const handleResolveConflict = async (
+    observation: Observation,
+    choice: 'keep_local' | 'keep_saved'
+  ) => {
+    if (!user || !activeProfile) return;
+    try {
+      await healthDataService.resolveObservationConflict(
+        { accountId: user.id, profileId: activeProfile.id },
+        observation,
+        choice
+      );
+    } finally {
+      await loadReadings();
+    }
+  };
+
   if (!user) return null;
 
   if (!activeProfile) {
@@ -250,8 +266,9 @@ const Dashboard: React.FC = () => {
           role="alert"
           className="mb-3 rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3 text-base font-semibold text-red-800"
         >
-          {failedCount} reading{failedCount === 1 ? '' : 's'} could not be saved.
-          Look for “Not saved” below to try again.
+          {failedCount} reading{failedCount === 1 ? '' : 's'}{' '}
+          {failedCount === 1 ? 'needs' : 'need'} attention. Look for “Not saved”
+          below.
         </div>
       )}
 
@@ -327,6 +344,9 @@ const Dashboard: React.FC = () => {
               onChange={() => navigate(`/readings/${observation.id}`)}
               onRetry={() => handleRetry(observation)}
               onDiscard={() => handleDiscard(observation)}
+              onResolveConflict={(choice) =>
+                handleResolveConflict(observation, choice)
+              }
             />
           ))}
         </div>
@@ -357,6 +377,9 @@ const Dashboard: React.FC = () => {
                 onChange={() => navigate(`/readings/${observation.id}`)}
                 onRetry={() => handleRetry(observation)}
                 onDiscard={() => handleDiscard(observation)}
+                onResolveConflict={(choice) =>
+                  handleResolveConflict(observation, choice)
+                }
               />
             ))}
           </div>

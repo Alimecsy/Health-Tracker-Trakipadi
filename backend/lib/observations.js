@@ -18,6 +18,7 @@ const OBSERVATION_SELECT = `
          o.temperature_celsius,
          o.sleep_quality,
          o.client_observation_id,
+         o.version,
          o.created_at,
          o.updated_at
   FROM observations o
@@ -138,10 +139,29 @@ async function insertObservation(profileId, authorAccountId, payload) {
   return { observation: observationFromRow(existing[0]), created: false };
 }
 
-async function updateObservationRow(profileId, observationId, payload) {
+async function updateObservationRow(profileId, observationId, payload, expectedVersion = null) {
   const values = payloadValues(payload);
+  const params = [
+    profileId,
+    observationId,
+    new Date(payload.measuredAt),
+    values.wakingDate,
+    values.notes,
+    values.bpSystolic,
+    values.bpDiastolic,
+    values.pulse,
+    values.glucose,
+    values.glucoseMealContext,
+    values.temperatureCelsius,
+    values.sleepQuality,
+  ];
+  let versionCondition = '';
+  if (expectedVersion !== null) {
+    params.push(expectedVersion);
+    versionCondition = ` AND version = $${params.length}`;
+  }
 
-  await query(
+  const { rowCount } = await query(
     `UPDATE observations
      SET measured_at = $3,
          waking_date = $4,
@@ -152,26 +172,21 @@ async function updateObservationRow(profileId, observationId, payload) {
          glucose_mgdl = $9,
          glucose_meal_context = $10,
          temperature_celsius = $11,
-         sleep_quality = $12
-     WHERE profile_id = $1 AND id = $2`,
-    [
-      profileId,
-      observationId,
-      new Date(payload.measuredAt),
-      values.wakingDate,
-      values.notes,
-      values.bpSystolic,
-      values.bpDiastolic,
-      values.pulse,
-      values.glucose,
-      values.glucoseMealContext,
-      values.temperatureCelsius,
-      values.sleepQuality,
-    ]
+         sleep_quality = $12,
+         version = version + 1
+     WHERE profile_id = $1 AND id = $2${versionCondition}`,
+    params
   );
 
+  if (rowCount === 0) {
+    return { observation: null, conflict: expectedVersion !== null };
+  }
+
   const row = await getObservationRow(profileId, observationId);
-  return row ? observationFromRow(row) : null;
+  return {
+    observation: row ? observationFromRow(row) : null,
+    conflict: false,
+  };
 }
 
 async function deleteObservationRow(profileId, observationId) {

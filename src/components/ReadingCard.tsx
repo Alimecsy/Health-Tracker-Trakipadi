@@ -17,6 +17,7 @@ interface ReadingCardProps {
   onChange: () => void;
   onRetry: () => Promise<void>;
   onDiscard: () => void;
+  onResolveConflict?: (choice: 'keep_local' | 'keep_saved') => Promise<void>;
 }
 
 const KIND_TITLES: Record<ObservationKind, string> = {
@@ -96,10 +97,14 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
   onChange,
   onRetry,
   onDiscard,
+  onResolveConflict,
 }) => {
   const [isRetrying, setIsRetrying] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [retryError, setRetryError] = useState('');
+  const [resolvingChoice, setResolvingChoice] = useState<
+    'keep_local' | 'keep_saved' | null
+  >(null);
 
   const { value, context, meta } = readingValue(observation);
   const badge = statusStyles[status.state];
@@ -116,6 +121,25 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
       );
     } finally {
       setIsRetrying(false);
+    }
+  };
+
+  const handleResolveConflict = async (
+    choice: 'keep_local' | 'keep_saved'
+  ) => {
+    if (!onResolveConflict) return;
+    setResolvingChoice(choice);
+    setRetryError('');
+    try {
+      await onResolveConflict(choice);
+    } catch (error) {
+      setRetryError(
+        error instanceof Error
+          ? error.message
+          : 'Could not resolve this saved reading.'
+      );
+    } finally {
+      setResolvingChoice(null);
     }
   };
 
@@ -177,52 +201,86 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
           </button>
         )}
 
-        {status.state === 'failed' && (
-          <>
-            <button
-              type="button"
-              onClick={handleRetry}
-              disabled={isRetrying}
-              className="inline-flex min-h-[48px] items-center rounded-lg bg-blue-700 px-5 text-base font-bold text-white hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:opacity-60"
-            >
-              {isRetrying ? (
-                <>
-                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Trying…
-                </>
-              ) : (
-                'Try again'
-              )}
-            </button>
-
-            {confirmDiscard ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onDiscard}
-                  className="min-h-[48px] rounded-lg bg-red-700 px-5 text-base font-bold text-white hover:bg-red-800"
-                >
-                  Yes, discard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDiscard(false)}
-                  className="min-h-[48px] rounded-lg border-2 border-gray-300 bg-white px-5 text-base font-bold text-gray-900"
-                >
-                  Keep it
-                </button>
-              </>
-            ) : (
+        {status.state === 'failed' &&
+          (status.conflict && onResolveConflict ? (
+            <>
               <button
                 type="button"
-                onClick={() => setConfirmDiscard(true)}
-                className="min-h-[48px] rounded-lg border-2 border-red-200 bg-white px-5 text-base font-bold text-red-800 hover:bg-red-50"
+                onClick={() => handleResolveConflict('keep_local')}
+                disabled={resolvingChoice !== null}
+                className="inline-flex min-h-[48px] items-center rounded-lg bg-blue-700 px-5 text-base font-bold text-white hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:opacity-60"
               >
-                Discard
+                {resolvingChoice === 'keep_local' ? (
+                  <>
+                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    Saving your change…
+                  </>
+                ) : (
+                  'Keep my change'
+                )}
               </button>
-            )}
-          </>
-        )}
+              <button
+                type="button"
+                onClick={() => handleResolveConflict('keep_saved')}
+                disabled={resolvingChoice !== null}
+                className="inline-flex min-h-[48px] items-center rounded-lg border-2 border-blue-700 bg-white px-5 text-base font-bold text-blue-800 hover:bg-blue-50 focus:outline-none focus:ring-4 focus:ring-blue-100 disabled:opacity-60"
+              >
+                {resolvingChoice === 'keep_saved' ? (
+                  <>
+                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    Loading saved version…
+                  </>
+                ) : (
+                  'Use saved version'
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handleRetry}
+                disabled={isRetrying}
+                className="inline-flex min-h-[48px] items-center rounded-lg bg-blue-700 px-5 text-base font-bold text-white hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:opacity-60"
+              >
+                {isRetrying ? (
+                  <>
+                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    Trying…
+                  </>
+                ) : (
+                  'Try again'
+                )}
+              </button>
+
+              {confirmDiscard ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onDiscard}
+                    className="min-h-[48px] rounded-lg bg-red-700 px-5 text-base font-bold text-white hover:bg-red-800"
+                  >
+                    Yes, discard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscard(false)}
+                    className="min-h-[48px] rounded-lg border-2 border-gray-300 bg-white px-5 text-base font-bold text-gray-900"
+                  >
+                    Keep it
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(true)}
+                  className="min-h-[48px] rounded-lg border-2 border-red-200 bg-white px-5 text-base font-bold text-red-800 hover:bg-red-50"
+                >
+                  Discard
+                </button>
+              )}
+            </>
+          ))}
       </div>
     </article>
   );

@@ -38,6 +38,8 @@ export interface Observation {
   temperatureCelsius: number | null;
   sleepQuality: number | null;
   clientObservationId: string | null;
+  /** Optimistic concurrency version returned by the API. */
+  version?: number;
   createdAt: string;
   updatedAt: string;
 }

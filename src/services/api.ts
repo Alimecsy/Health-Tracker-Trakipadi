@@ -204,11 +204,21 @@ export const api = {
       body: input,
     }),
 
-  updateObservation: (profileId: string, observationId: string, input: ObservationInput) =>
-    request<{ observation: Observation }>(
-      `/profiles/${profileId}/observations/${observationId}`,
+  updateObservation: (
+    profileId: string,
+    observationId: string,
+    input: ObservationInput,
+    options: { expectedVersion?: number } = {}
+  ) => {
+    const query =
+      options.expectedVersion === undefined
+        ? ''
+        : `?expectedVersion=${options.expectedVersion}`;
+    return request<{ observation: Observation }>(
+      `/profiles/${profileId}/observations/${observationId}${query}`,
       { method: 'PUT', body: input }
-    ),
+    );
+  },
 
   deleteObservation: (profileId: string, observationId: string) =>
     request<void>(`/profiles/${profileId}/observations/${observationId}`, {

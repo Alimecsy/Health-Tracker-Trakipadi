@@ -78,6 +78,16 @@ router.put(
     }
 
     const payload = observationSchema.parse(req.body);
+    let expectedVersion = null;
+    if (req.query.expectedVersion !== undefined) {
+      const raw = String(req.query.expectedVersion);
+      const parsed = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < 1) {
+        throw new HttpError(400, 'Invalid expectedVersion', 'invalid_version');
+      }
+      expectedVersion = parsed;
+    }
+
     const existing = await getObservationRow(req.profile.id, req.params.observationId);
 
     if (!existing) {
@@ -92,11 +102,23 @@ router.put(
       throw new HttpError(400, 'Observation kind cannot be changed', 'kind_immutable');
     }
 
-    const observation = await updateObservationRow(
+    const { observation, conflict } = await updateObservationRow(
       req.profile.id,
       req.params.observationId,
-      payload
+      payload,
+      expectedVersion
     );
+
+    if (conflict) {
+      throw new HttpError(
+        409,
+        'This reading changed on another device. Reload it before saving.',
+        'observation_conflict'
+      );
+    }
+    if (!observation) {
+      throw new HttpError(404, 'Observation not found', 'observation_not_found');
+    }
 
     res.json({ observation });
   })

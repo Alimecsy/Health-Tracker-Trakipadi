@@ -305,6 +305,81 @@ test('a saved reading can be corrected without duplicating or reattributing it',
   assert.equal(rows[0].total, 1);
 });
 
+test('a guarded correction rejects a stale version instead of overwriting a newer edit', async () => {
+  const created = await postObservation(
+    owner,
+    bloodPressure({ measuredAt: '2026-12-13T08:30:00+01:00', bpSystolic: 120 })
+  );
+  assert.equal(created.status, 201);
+  assert.equal(created.body.observation.version, 1);
+
+  const updateUrl = `/api/profiles/${MARGARET_PROFILE_ID}/observations/${created.body.observation.id}`;
+  const first = await request(app)
+    .put(updateUrl)
+    .query({ expectedVersion: 1 })
+    .set(auth(owner.token))
+    .send(bloodPressure({ bpSystolic: 128, bpDiastolic: 78 }));
+  assert.equal(first.status, 200);
+  assert.equal(first.body.observation.version, 2);
+  assert.equal(first.body.observation.bpSystolic, 128);
+  assert.equal(
+    first.body.observation.authorAccountId,
+    created.body.observation.authorAccountId
+  );
+
+  const stale = await request(app)
+    .put(updateUrl)
+    .query({ expectedVersion: 1 })
+    .set(auth(owner.token))
+    .send(bloodPressure({ bpSystolic: 170, bpDiastolic: 105 }));
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'observation_conflict');
+
+  const afterStale = await request(app)
+    .get(updateUrl)
+    .set(auth(owner.token));
+  assert.equal(afterStale.status, 200);
+  assert.equal(afterStale.body.observation.bpSystolic, 128);
+  assert.equal(afterStale.body.observation.version, 2);
+  assert.equal(
+    afterStale.body.observation.authorAccountId,
+    created.body.observation.authorAccountId
+  );
+
+  const invalidVersion = await request(app)
+    .put(updateUrl)
+    .query({ expectedVersion: 'not-a-number' })
+    .set(auth(owner.token))
+    .send(bloodPressure({ bpSystolic: 130, bpDiastolic: 80 }));
+  assert.equal(invalidVersion.status, 400);
+  assert.equal(invalidVersion.body.code, 'invalid_version');
+
+  // A member of another patient cannot update through their own profile even
+  // with a valid version, and the original row stays unchanged.
+  const crossProfile = await request(app)
+    .put(
+      `/api/profiles/${TOM_PROFILE_ID}/observations/${created.body.observation.id}`
+    )
+    .query({ expectedVersion: 2 })
+    .set(auth(owner.token))
+    .send(bloodPressure({ bpSystolic: 180, bpDiastolic: 110 }));
+  assert.equal(crossProfile.status, 404);
+
+  const unchanged = await request(app)
+    .get(updateUrl)
+    .set(auth(owner.token));
+  assert.equal(unchanged.body.observation.bpSystolic, 128);
+  assert.equal(unchanged.body.observation.version, 2);
+
+  // The row still has exactly one stored entry with the original author.
+  const { rows } = await pool.query(
+    'SELECT count(*)::int AS total, min(author_account_id::text) AS author FROM observations WHERE id = $1',
+    [created.body.observation.id]
+  );
+  assert.equal(rows[0].total, 1);
+  assert.equal(rows[0].author, created.body.observation.authorAccountId);
+});
+
 test('a sleep correction moves the waking date and keeps the author', async () => {
   const created = await postObservation(owner, sleep({ wakingDate: '2026-12-11' }));
   assert.equal(created.status, 201);
@@ -336,6 +411,7 @@ test('retrying the same queued write stores it exactly once', async () => {
   assert.equal(retry.status, 200);
   assert.equal(retry.body.observation.id, first.body.observation.id);
   assert.equal(retry.body.observation.bpSystolic, 128);
+  assert.equal(retry.body.observation.version, 1);
 
   const { rows } = await pool.query(
     `SELECT count(*)::int AS total

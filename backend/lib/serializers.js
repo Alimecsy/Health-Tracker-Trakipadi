@@ -17,6 +17,7 @@ function observationFromRow(row) {
       row.temperature_celsius === null ? null : Number(row.temperature_celsius),
     sleepQuality: row.sleep_quality,
     clientObservationId: row.client_observation_id,
+    version: row.version,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

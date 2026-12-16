@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
   retryObservation: vi.fn(),
   discardObservation: vi.fn(),
+  resolveObservationConflict: vi.fn(),
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -46,6 +47,7 @@ vi.mock('../services/healthData', () => ({
     getStatus: mocks.getStatus,
     retryObservation: mocks.retryObservation,
     discardObservation: mocks.discardObservation,
+    resolveObservationConflict: mocks.resolveObservationConflict,
   },
 }));
 
@@ -127,6 +129,7 @@ beforeEach(() => {
   mocks.getStatus.mockReset();
   mocks.retryObservation.mockReset();
   mocks.discardObservation.mockReset();
+  mocks.resolveObservationConflict.mockReset();
   mocks.getPendingCount.mockReturnValue(0);
   mocks.getFailedCount.mockReturnValue(0);
   mocks.getStatus.mockReturnValue({ state: 'saved', error: null });
@@ -233,7 +236,7 @@ describe('Today', () => {
     await screen.findByText('Not saved');
     expect(screen.getByText('You now have view-only access')).toBeTruthy();
     expect(
-      screen.getByText('1 reading could not be saved. Look for “Not saved” below to try again.')
+      screen.getByText('1 reading needs attention. Look for “Not saved” below.')
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -245,6 +248,61 @@ describe('Today', () => {
       )
     );
     await waitFor(() => expect(mocks.getObservations).toHaveBeenCalledTimes(2));
+  });
+
+  it('offers explicit choices when a saved reading conflicts with a local correction', async () => {
+    const conflicted = observation({
+      id: 'local_c0000000-0000-4000-8000-000000000004',
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      authorName: 'Waiting to sync',
+      clientObservationId: 'c0000000-0000-4000-8000-000000000004',
+    });
+    mocks.getObservations.mockResolvedValue([conflicted]);
+    mocks.getFailedCount.mockReturnValue(1);
+    mocks.getStatus.mockReturnValue({
+      state: 'failed',
+      error:
+        'The saved copy (165/100 mmHg at 09:30) differs from your change. Your correction is kept on this device until you choose which version to keep.',
+      conflict: true,
+    });
+    mocks.resolveObservationConflict.mockResolvedValue({
+      ...conflicted,
+      id: '99999999-9999-4999-8999-999999999999',
+      authorName: 'Amina Owner',
+    });
+
+    renderPage();
+
+    await screen.findByText('Not saved');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByText(/165\/100 mmHg/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep my change' }));
+    await waitFor(() =>
+      expect(mocks.resolveObservationConflict).toHaveBeenCalledWith(
+        { accountId: ACCOUNT_ID, profileId: PROFILE.id },
+        conflicted,
+        'keep_local'
+      )
+    );
+    await waitFor(() => expect(mocks.getObservations).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', {
+          name: 'Use saved version',
+        }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use saved version' }));
+    await waitFor(() =>
+      expect(mocks.resolveObservationConflict).toHaveBeenCalledWith(
+        { accountId: ACCOUNT_ID, profileId: PROFILE.id },
+        conflicted,
+        'keep_saved'
+      )
+    );
   });
 
   it('requires confirmation before discarding a failed reading', async () => {
