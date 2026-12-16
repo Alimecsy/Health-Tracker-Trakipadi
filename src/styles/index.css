@@ -64,3 +64,32 @@ textarea:focus {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* The health report is printed through the browser. Keep the record black on
+   white, avoid page breaks inside a reading, and give charts less paper. */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  body {
+    background: #fff;
+    font-size: 12pt;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  a {
+    color: #000;
+    text-decoration: none;
+  }
+
+  .report-chart {
+    height: 210px !important;
+  }
+
+  [data-rht-toaster],
+  .recharts-tooltip-wrapper {
+    display: none !important;
+  }
+}

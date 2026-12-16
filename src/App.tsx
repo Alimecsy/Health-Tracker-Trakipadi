@@ -69,7 +69,9 @@ function App() {
   return (
     <AuthProvider>
       <AppShell />
-      <Toaster position="bottom-center" />
+      {/* Kept above the fixed bottom navigation so a toast cannot block taps
+          on Today, Record, Reports or Settings on a narrow phone screen. */}
+      <Toaster position="bottom-center" containerStyle={{ bottom: 84 }} />
     </AuthProvider>
   );
 }
