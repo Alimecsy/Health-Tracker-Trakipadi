@@ -46,6 +46,74 @@ function profile(role: PatientProfile['role'] = 'owner'): PatientProfile {
   return { id: PROFILE_ID, displayName: 'Margaret Example', role };
 }
 
+function serverReading(
+  overrides: Partial<Observation> &
+    Pick<Observation, 'id' | 'measuredAt'> & { kind: Observation['kind'] }
+): Observation {
+  return {
+    profileId: PROFILE_ID,
+    authorAccountId: ACCOUNT_ID,
+    authorName: 'Amina Owner',
+    wakingDate: null,
+    notes: null,
+    bpSystolic: null,
+    bpDiastolic: null,
+    pulse: null,
+    glucose: null,
+    glucoseMealContext: null,
+    temperatureCelsius: null,
+    sleepQuality: null,
+    clientObservationId: null,
+    createdAt: overrides.measuredAt,
+    updatedAt: overrides.measuredAt,
+    version: 1,
+    ...overrides,
+  };
+}
+
+function reportReading(index: number): Observation {
+  const dayOffset = Math.floor(index / 4);
+  const slot = index % 4;
+  // 08:00 in Lagos is 07:00 UTC. Every slot on a day shares the same instant
+  // and creation time, exercising the full tie-break tuple in pagination.
+  const measuredAt = new Date(
+    Date.UTC(2026, 0, 1 + dayOffset, 7, 0, 0)
+  ).toISOString();
+  return serverReading({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    kind: 'blood_pressure',
+    measuredAt,
+    bpSystolic: 110 + (dayOffset % 20),
+    bpDiastolic: 70 + slot,
+    pulse: 60 + slot,
+  });
+}
+
+function weekOfReadings(): Observation[] {
+  const rows: Observation[] = [];
+  for (let day = 0; day < 7; day += 1) {
+    for (let slot = 0; slot < 4; slot += 1) {
+      const measuredAt = new Date(
+        Date.UTC(2026, 11, 10 + day, 7 + slot, 0, 0)
+      ).toISOString();
+      rows.push(
+        serverReading({
+          id: `10000000-0000-4000-8000-${String(day * 4 + slot + 1).padStart(
+            12,
+            '0'
+          )}`,
+          kind: 'blood_pressure',
+          measuredAt,
+          bpSystolic: 120 + slot,
+          bpDiastolic: 75 + slot,
+          pulse: 65 + slot,
+        })
+      );
+    }
+  }
+  return rows.reverse();
+}
+
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
@@ -978,5 +1046,227 @@ describe('revoked access', () => {
       accountId: ACCOUNT_ID,
       profileId: PROFILE_ID,
     });
+  });
+});
+
+describe('complete report loading', () => {
+  const REPORT_RANGE = {
+    startDate: '2026-01-01T00:00:00+01:00',
+    endDate: '2026-05-06T23:59:59.999+01:00',
+  };
+  const CONTEXT = { accountId: ACCOUNT_ID, profileId: PROFILE_ID };
+
+  function fullRangeServer() {
+    const bloodPressureRows = Array.from({ length: 504 }, (_, index) =>
+      reportReading(index)
+    );
+    const sleepRow = serverReading({
+      id: '20000000-0000-4000-8000-000000000001',
+      kind: 'sleep_quality',
+      measuredAt: '2026-05-06T23:20:00.000Z',
+      wakingDate: '2026-01-01',
+      sleepQuality: 2,
+      createdAt: '2026-05-06T23:20:00.000Z',
+    });
+    const ordered = [...bloodPressureRows, sleepRow].sort((left, right) => {
+      const measured =
+        new Date(right.measuredAt).getTime() -
+        new Date(left.measuredAt).getTime();
+      if (measured !== 0) return measured;
+      const created =
+        new Date(right.createdAt).getTime() -
+        new Date(left.createdAt).getTime();
+      if (created !== 0) return created;
+      return right.id.localeCompare(left.id);
+    });
+    return {
+      all: ordered,
+      firstPage: ordered.slice(0, 500),
+      secondPage: ordered.slice(500),
+    };
+  }
+
+  it('follows the cursor through all 504 tied readings and the waking-date sleep entry', async () => {
+    const server = fullRangeServer();
+    expect(server.secondPage).toHaveLength(5);
+    expect(
+      server.firstPage.some(
+        (row) =>
+          row.kind === 'blood_pressure' &&
+          row.measuredAt === '2026-01-01T07:00:00.000Z'
+      )
+    ).toBe(false);
+
+    vi.mocked(api.listObservations)
+      .mockResolvedValueOnce({
+        observations: server.firstPage,
+        pagination: { limit: 500, hasMore: true, nextCursor: 'cursor-page-2' },
+      })
+      .mockResolvedValueOnce({
+        observations: server.secondPage,
+        pagination: { limit: 500, hasMore: false, nextCursor: null },
+      });
+
+    const result = await healthDataService.getReportObservations(
+      CONTEXT,
+      REPORT_RANGE
+    );
+
+    expect(result.observations).toHaveLength(505);
+    expect(new Set(result.observations.map((row) => row.id)).size).toBe(505);
+    expect(result.unconfirmedCount).toBe(0);
+
+    // The earliest day survived the page boundary and keeps all four readings.
+    const firstDay = result.observations.filter(
+      (row) =>
+        row.kind === 'blood_pressure' &&
+        row.measuredAt === '2026-01-01T07:00:00.000Z'
+    );
+    expect(firstDay).toHaveLength(4);
+    const sleep = result.observations.filter(
+      (row) => row.kind === 'sleep_quality'
+    );
+    expect(sleep).toHaveLength(1);
+    expect(sleep[0].wakingDate).toBe('2026-01-01');
+
+    const calls = vi.mocked(api.listObservations).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0][1]).toEqual({
+      ...REPORT_RANGE,
+      limit: 500,
+    });
+    expect(calls[1][1]).toEqual({
+      ...REPORT_RANGE,
+      limit: 500,
+      cursor: 'cursor-page-2',
+    });
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toHaveLength(505);
+  });
+
+  it('rejects a truncated first page instead of returning a complete-looking report', async () => {
+    vi.mocked(api.listObservations).mockResolvedValue({
+      observations: [reportReading(0)],
+      pagination: { limit: 500, hasMore: true, nextCursor: null },
+    });
+
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, REPORT_RANGE)
+    ).rejects.toThrow(/The full date range could not be loaded/);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toEqual([]);
+  });
+
+  it('rejects a repeated cursor and an unpaginated 500-row page', async () => {
+    vi.mocked(api.listObservations)
+      .mockResolvedValueOnce({
+        observations: [reportReading(0)],
+        pagination: { limit: 500, hasMore: true, nextCursor: 'same-cursor' },
+      })
+      .mockResolvedValueOnce({
+        observations: [reportReading(1)],
+        pagination: { limit: 500, hasMore: true, nextCursor: 'same-cursor' },
+      });
+
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, REPORT_RANGE)
+    ).rejects.toThrow(/The full date range could not be loaded/);
+
+    vi.mocked(api.listObservations).mockReset();
+    vi.mocked(api.listObservations).mockResolvedValue({
+      observations: Array.from({ length: 500 }, (_, index) =>
+        reportReading(index)
+      ),
+    });
+
+    // A server that caps at 500 rows without a continuation indicator cannot
+    // prove completeness, so the report refuses it.
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, REPORT_RANGE)
+    ).rejects.toThrow(/The full date range could not be loaded/);
+  });
+
+  it('rejects when a later page fails mid-load', async () => {
+    vi.mocked(api.listObservations)
+      .mockResolvedValueOnce({
+        observations: [reportReading(0)],
+        pagination: { limit: 500, hasMore: true, nextCursor: 'cursor-page-2' },
+      })
+      .mockRejectedValueOnce(
+        new ApiError(0, 'Cannot reach the server. Check your connection.', 'network_error')
+      );
+
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, REPORT_RANGE)
+    ).rejects.toThrow(/The server could not be reached to load the full date range/);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toEqual([]);
+  });
+
+  it('does not build a 30-day report from a cache holding only one week when offline', async () => {
+    const week = weekOfReadings();
+    expect(week).toHaveLength(28);
+    vi.mocked(api.listObservations).mockResolvedValue({
+      observations: week,
+      pagination: { limit: 500, hasMore: false, nextCursor: null },
+    });
+
+    const loadedWeek = await healthDataService.getObservations(CONTEXT, {
+      startDate: '2026-12-10T00:00:00+01:00',
+      endDate: '2026-12-16T23:59:59.999+01:00',
+    });
+    expect(loadedWeek).toHaveLength(28);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toHaveLength(28);
+
+    vi.mocked(api.listObservations).mockClear();
+    setOnline(false);
+
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, {
+        startDate: '2026-11-17T00:00:00+01:00',
+        endDate: '2026-12-16T23:59:59.999+01:00',
+      })
+    ).rejects.toThrow(/Connect to the internet to load the full date range/);
+    expect(api.listObservations).not.toHaveBeenCalled();
+    // The partial cache still exists for Today, but it is never substituted
+    // for the complete report range.
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toHaveLength(28);
+  });
+
+  it('does not build a 30-day report from a cache holding only one week when the network fails', async () => {
+    const week = weekOfReadings();
+    vi.mocked(api.listObservations).mockResolvedValueOnce({
+      observations: week,
+      pagination: { limit: 500, hasMore: false, nextCursor: null },
+    });
+    await healthDataService.getObservations(CONTEXT, {
+      startDate: '2026-12-10T00:00:00+01:00',
+      endDate: '2026-12-16T23:59:59.999+01:00',
+    });
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toHaveLength(28);
+
+    vi.mocked(api.listObservations).mockRejectedValue(
+      new ApiError(0, 'Cannot reach the server. Check your connection.', 'network_error')
+    );
+    setOnline(true);
+
+    await expect(
+      healthDataService.getReportObservations(CONTEXT, {
+        startDate: '2026-11-17T00:00:00+01:00',
+        endDate: '2026-12-16T23:59:59.999+01:00',
+      })
+    ).rejects.toThrow(/The server could not be reached to load the full date range/);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)
+    ).toHaveLength(28);
   });
 });

@@ -20,7 +20,9 @@ const OBSERVATION_SELECT = `
          o.client_observation_id,
          o.version,
          o.created_at,
-         o.updated_at
+         o.updated_at,
+         to_char(o.measured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS measured_at_cursor,
+         to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
   FROM observations o
   JOIN accounts a ON a.id = o.author_account_id
 `;
@@ -47,7 +49,68 @@ async function getObservationRow(profileId, observationId) {
   return rows[0] || null;
 }
 
-async function listObservationRows(profileId, { start = null, end = null, kind = null, limit = 500 } = {}) {
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Postgres stores microseconds, while a JavaScript Date only keeps
+// milliseconds. Cursors therefore carry the exact UTC timestamp strings so a
+// page boundary inside a tie group can never skip rows.
+const CURSOR_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,6}Z$/;
+
+const DEFAULT_PAGE_LIMIT = 500;
+const MAX_PAGE_LIMIT = 500;
+
+function encodeCursor(row) {
+  return Buffer.from(
+    JSON.stringify({
+      v: 1,
+      measuredAt: row.measured_at_cursor,
+      createdAt: row.created_at_cursor,
+      id: row.id,
+    })
+  ).toString('base64url');
+}
+
+function decodeCursor(raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 512) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(raw, 'base64url').toString('utf8')
+    );
+    if (
+      !parsed ||
+      parsed.v !== 1 ||
+      typeof parsed.measuredAt !== 'string' ||
+      typeof parsed.createdAt !== 'string' ||
+      typeof parsed.id !== 'string' ||
+      !CURSOR_TIMESTAMP_PATTERN.test(parsed.measuredAt) ||
+      !CURSOR_TIMESTAMP_PATTERN.test(parsed.createdAt) ||
+      !UUID_PATTERN.test(parsed.id)
+    ) {
+      return null;
+    }
+
+    if (
+      Number.isNaN(new Date(parsed.measuredAt).getTime()) ||
+      Number.isNaN(new Date(parsed.createdAt).getTime())
+    ) {
+      return null;
+    }
+
+    return {
+      measuredAt: parsed.measuredAt,
+      createdAt: parsed.createdAt,
+      id: parsed.id,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function observationFilters(profileId, { start = null, end = null, kind = null, cursor = null }) {
   const conditions = ['o.profile_id = $1'];
   const params = [profileId];
 
@@ -73,18 +136,79 @@ async function listObservationRows(profileId, { start = null, end = null, kind =
     params.push(kind);
     conditions.push(`o.kind = $${params.length}`);
   }
+  if (cursor) {
+    params.push(cursor.measuredAt, cursor.createdAt, cursor.id);
+    const measured = `$${params.length - 2}`;
+    const created = `$${params.length - 1}`;
+    const id = `$${params.length}`;
+    conditions.push(
+      `(o.measured_at, o.created_at, o.id) < (${measured}::timestamptz, ${created}::timestamptz, ${id}::uuid)`
+    );
+  }
 
-  params.push(limit);
+  return { conditions, params };
+}
 
+/**
+ * One page of observations in a stable newest-first order. The tuple
+ * (measured_at, created_at, id) is the cursor key, so rows sharing a timestamp
+ * still page deterministically without duplicates or gaps.
+ */
+async function listObservationRowsPage(
+  profileId,
+  { start = null, end = null, kind = null, limit = DEFAULT_PAGE_LIMIT, cursor = null } = {}
+) {
+  const { conditions, params } = observationFilters(profileId, {
+    start,
+    end,
+    kind,
+    cursor,
+  });
+
+  params.push(limit + 1);
   const { rows } = await query(
     `${OBSERVATION_SELECT}
      WHERE ${conditions.join(' AND ')}
-     ORDER BY o.measured_at DESC, o.created_at DESC
+     ORDER BY o.measured_at DESC, o.created_at DESC, o.id DESC
      LIMIT $${params.length}`,
     params
   );
 
-  return rows.map(observationFromRow);
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const last = pageRows[pageRows.length - 1];
+
+  return {
+    observations: pageRows.map(observationFromRow),
+    hasMore,
+    nextCursor: hasMore && last ? encodeCursor(last) : null,
+  };
+}
+
+/** Follow the cursor to the end so summaries and reports are never truncated. */
+async function listAllObservationRows(profileId, filters = {}) {
+  const observations = [];
+  let cursor = null;
+
+  for (let pageNumber = 0; pageNumber < 10_000; pageNumber += 1) {
+    const page = await listObservationRowsPage(profileId, {
+      ...filters,
+      limit: MAX_PAGE_LIMIT,
+      cursor,
+    });
+    observations.push(...page.observations);
+
+    if (!page.hasMore) return observations;
+    if (!page.nextCursor) {
+      throw new Error('Observation pagination did not return a next cursor');
+    }
+    cursor = decodeCursor(page.nextCursor);
+    if (!cursor) {
+      throw new Error('Observation pagination returned an invalid next cursor');
+    }
+  }
+
+  throw new Error('Observation pagination did not finish');
 }
 
 async function insertObservation(profileId, authorAccountId, payload) {
@@ -198,8 +322,12 @@ async function deleteObservationRow(profileId, observationId) {
 }
 
 module.exports = {
+  DEFAULT_PAGE_LIMIT,
+  MAX_PAGE_LIMIT,
+  decodeCursor,
   getObservationRow,
-  listObservationRows,
+  listObservationRowsPage,
+  listAllObservationRows,
   insertObservation,
   updateObservationRow,
   deleteObservationRow,
