@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { format, parseISO, subDays } from 'date-fns';
 import {
   Brush,
   CartesianGrid,
@@ -15,6 +14,14 @@ import { useAuth } from '../contexts/AuthContext';
 import { healthDataService } from '../services/healthData';
 import { Observation } from '../types';
 import { toast } from 'react-hot-toast';
+import {
+  addDaysToDateKey,
+  dayEndIso,
+  dayStartIso,
+  formatDateKey,
+  observationDateKey,
+  todayDateKey,
+} from '../utils/time';
 
 type RangeId = 'week' | 'month' | '3months' | 'custom';
 
@@ -25,8 +32,8 @@ const RANGES: { id: RangeId; label: string }[] = [
   { id: 'custom', label: 'Custom Range' },
 ];
 
-function chartDate(measuredAt: string): string {
-  return format(parseISO(measuredAt), 'MMM dd');
+function chartDate(observation: Observation): string {
+  return formatDateKey(observationDateKey(observation));
 }
 
 interface ReportSnapshot {
@@ -65,12 +72,15 @@ const Reports: React.FC = () => {
     let endDate: string;
 
     if (dateRange === 'custom') {
-      startDate = customStart;
-      endDate = customEnd;
+      // Sending exact local-day boundaries keeps a late-evening reading on
+      // the correct Lagos date instead of shifting it into the next UTC day.
+      startDate = dayStartIso(customStart);
+      endDate = dayEndIso(customEnd);
     } else {
       const days = dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 90;
-      startDate = subDays(new Date(), days - 1).toISOString().slice(0, 10);
-      endDate = new Date().toISOString().slice(0, 10);
+      const todayKey = todayDateKey();
+      startDate = dayStartIso(addDaysToDateKey(todayKey, -(days - 1)));
+      endDate = dayEndIso(todayKey);
     }
 
     let cancelled = false;
@@ -139,7 +149,7 @@ const Reports: React.FC = () => {
   const bloodPressureData = observations
     .filter((observation) => observation.kind === 'blood_pressure')
     .map((observation) => ({
-      date: chartDate(observation.measuredAt),
+      date: chartDate(observation),
       systolic: observation.bpSystolic,
       diastolic: observation.bpDiastolic,
     }));
@@ -147,21 +157,25 @@ const Reports: React.FC = () => {
   const glucoseData = observations
     .filter((observation) => observation.kind === 'glucose')
     .map((observation) => ({
-      date: chartDate(observation.measuredAt),
+      date: chartDate(observation),
       glucose: observation.glucose,
     }));
 
   const temperatureData = observations
     .filter((observation) => observation.kind === 'temperature')
     .map((observation) => ({
-      date: chartDate(observation.measuredAt),
+      date: chartDate(observation),
       temperature: observation.temperatureCelsius,
     }));
 
   const sleepData = observations
     .filter((observation) => observation.kind === 'sleep_quality')
+    .slice()
+    .sort((left, right) =>
+      observationDateKey(left).localeCompare(observationDateKey(right))
+    )
     .map((observation) => ({
-      date: chartDate(observation.measuredAt),
+      date: chartDate(observation),
       sleepQuality: observation.sleepQuality,
     }));
 

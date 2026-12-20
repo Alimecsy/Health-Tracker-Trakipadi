@@ -170,6 +170,7 @@ All profile routes require `Authorization: Bearer <session token>`.
 | `GET` | `/api/profiles` | Signed in; own memberships |
 | `POST` | `/api/profiles` | Signed in; creates an owned profile |
 | `GET` | `/api/profiles/:profileId/observations` | Any member |
+| `GET` | `/api/profiles/:profileId/observations/:id` | Any member |
 | `POST` | `/api/profiles/:profileId/observations` | Owner or recorder |
 | `PUT` / `DELETE` | `/api/profiles/:profileId/observations/:id` | Owner, or recorder for their own entry |
 | `GET` | `/api/profiles/:profileId/reports` | Any member |
@@ -181,10 +182,14 @@ All profile routes require `Authorization: Bearer <session token>`.
 
 First-time accounts are created by the operator provisioning command, not by an API route. There is no self-registration endpoint.
 
-Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only `endDate` includes that whole day.
+Date filters accept `startDate` and `endDate` as `YYYY-MM-DD` or ISO timestamps. A date-only filter means that calendar day in `Africa/Lagos`. The client sends exact `Africa/Lagos` day boundaries so a late-evening reading stays on its local date. Sleep observations are filtered by `wakingDate`; every other kind is filtered by `measuredAt`.
+
+Sleep observations carry a `wakingDate` (`YYYY-MM-DD`) for the morning the night belongs to, separate from `measuredAt`, the moment the entry was captured. Glucose observations carry `glucoseMealContext` as `fasting`, `has_eaten`, or `null` for unknown; fasting is never inferred from the clock.
 
 ## Offline behaviour
 
 Readings fetched from the server are cached per account and per profile. A reading added while offline is queued with a client-generated id, shown as waiting to sync, and retried when the browser comes back online. A reading is only reported as queued after the device storage write succeeds; if storage refuses it, the form keeps its values for a retry.
 
-Before uploading, the client fetches the current profile list. Every successful refresh is applied, including an empty list, and cached readings for revoked profiles are purged. Writes for a profile the account can no longer record to are blocked rather than silently reassigned. Confirmed readings replace their local pending copy by `clientObservationId`, so reconnecting cannot leave a duplicate.
+A reading waiting to sync can be corrected in place; its client id is kept so the eventual upload stays idempotent. Every local correction increments a revision, and an upload may only acknowledge the revision that was submitted. A response that differs from the current draft — including one returned after a create committed but its response was lost — is reconciled against the current draft through a version-guarded update, so the correction is never silently discarded. If another device has made a newer edit, the correction stays visible as “Not saved” with a conflict explanation and explicit **Keep my change** / **Use saved version** choices; the server refuses a stale update rather than overwriting the newer edit. “Keep my change” is bound to the saved version shown when the conflict appeared: if the saved row changes again before the choice, no update is sent, the conflict refreshes to the newer saved copy, and the user must choose again against it (unless the newest saved copy already matches the local correction, which is simply confirmed). Corrections store an optimistic `version`, and `PUT` accepts an optional `expectedVersion` query parameter that returns `409 observation_conflict` when the row has changed. If an upload is refused, the reading stays on Today as “Not saved” with its entered values and the reason, plus Retry and Discard controls. A saved reading can only be corrected while online.
+
+Before uploading, the client fetches the current profile list. Every successful refresh is applied, including an empty list, and cached readings for revoked profiles are purged. Writes for a profile the account can no longer record to are blocked rather than silently reassigned. Confirmed readings replace their local pending copy by `clientObservationId`, and a response for a different patient or author is never applied, so reconnecting cannot leave a duplicate or rewrite someone else’s entry.

@@ -81,6 +81,7 @@ function observation(
     authorName: 'Amina Owner',
     kind: 'blood_pressure',
     measuredAt,
+    wakingDate: null,
     notes: null,
     bpSystolic: systolic,
     bpDiastolic: diastolic,

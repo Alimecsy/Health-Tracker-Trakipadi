@@ -74,11 +74,12 @@ async function upsertMembership(client, profileId, accountId, role, grantedBy) {
 async function insertObservation(client, profileId, authorId, index, kind, measuredAt, values) {
   await client.query(
     `INSERT INTO observations (
-       profile_id, author_account_id, client_observation_id, kind, measured_at, notes,
+       profile_id, author_account_id, client_observation_id, kind, measured_at,
+       waking_date, notes,
        bp_systolic_mmhg, bp_diastolic_mmhg, pulse_bpm,
        glucose_mgdl, glucose_meal_context, temperature_celsius, sleep_quality
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      ON CONFLICT (profile_id, client_observation_id) WHERE client_observation_id IS NOT NULL
      DO NOTHING`,
     [
@@ -87,6 +88,7 @@ async function insertObservation(client, profileId, authorId, index, kind, measu
       clientObservationId(index),
       kind,
       measuredAt,
+      values.wakingDate ?? null,
       'Synthetic development fixture',
       values.bpSystolic ?? null,
       values.bpDiastolic ?? null,
@@ -185,7 +187,10 @@ async function seedFixtures({ password }) {
           index++,
           'sleep_quality',
           morning,
-          { sleepQuality: 3 + (dayOffset % 3) }
+          {
+            wakingDate: morning.toISOString().slice(0, 10),
+            sleepQuality: 3 + (dayOffset % 3),
+          }
         );
       }
       observationCount += 1;
