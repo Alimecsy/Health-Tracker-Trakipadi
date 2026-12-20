@@ -1,7 +1,7 @@
 const express = require('express');
 const { asyncHandler } = require('../lib/asyncHandler');
 const { parseDateRange } = require('../lib/validation');
-const { listObservationRows } = require('../lib/observations');
+const { listAllObservationRows } = require('../lib/observations');
 
 const router = express.Router({ mergeParams: true });
 
@@ -40,10 +40,9 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const { start, end } = parseDateRange(req.query);
-    const observations = await listObservationRows(req.profile.id, {
+    const observations = await listAllObservationRows(req.profile.id, {
       start,
       end,
-      limit: 1000,
     });
 
     res.json({

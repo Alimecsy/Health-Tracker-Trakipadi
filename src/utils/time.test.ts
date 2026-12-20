@@ -5,6 +5,9 @@ import {
   dayLabel,
   dayStartIso,
   formatDateKey,
+  formatDateKeyWithYear,
+  formatDateTimeInZone,
+  formatShortDateKey,
   formatTimeInZone,
   greetingForNow,
   observationDateKey,
@@ -58,6 +61,11 @@ describe('Africa/Lagos wall-clock conversion', () => {
     expect(addDaysToDateKey('2026-12-31', 1)).toBe('2027-01-01');
     expect(addDaysToDateKey('2026-03-01', -1)).toBe('2026-02-28');
     expect(formatDateKey('2026-12-13')).toMatch(/Sun.*13.*Dec/);
+    expect(formatDateKeyWithYear('2026-12-13')).toBe('Sun 13 Dec 2026');
+    expect(formatShortDateKey('2026-12-13')).toBe('13 Dec');
+    expect(formatDateTimeInZone('2026-12-13T22:55:00.000Z')).toBe(
+      'Sun 13 Dec 2026 at 23:55'
+    );
     expect(dayLabel('2026-12-13', '2026-12-13')).toBe('Today');
     expect(dayLabel('2026-12-12', '2026-12-13')).toBe('Yesterday');
   });

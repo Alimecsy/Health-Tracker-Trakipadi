@@ -62,6 +62,61 @@ function isWithinRange(observation: Observation, range: DateRange): boolean {
   return true;
 }
 
+const OBSERVATION_PAGE_LIMIT = 500;
+
+function incompleteReportError(): Error {
+  return new Error(
+    'The full date range could not be loaded. Dates that were not loaded are not shown as days without readings.'
+  );
+}
+
+/**
+ * Follow the server cursor until the range is complete. A response that says
+ * there is more but gives no next cursor, or a page that fails midway, rejects
+ * instead of returning a partial list that could look like a complete report.
+ */
+async function fetchAllServerObservations(
+  profileId: string,
+  range: DateRange,
+  options: { rejectUnpaginatedCap?: boolean } = {}
+): Promise<Observation[]> {
+  const observations: Observation[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+
+  for (let page = 0; page < 10_000; page += 1) {
+    const response = await api.listObservations(profileId, {
+      ...range,
+      limit: OBSERVATION_PAGE_LIMIT,
+      ...(cursor ? { cursor } : {}),
+    });
+
+    observations.push(...response.observations);
+    const pagination = response.pagination;
+
+    if (!pagination) {
+      if (
+        options.rejectUnpaginatedCap &&
+        response.observations.length >= OBSERVATION_PAGE_LIMIT
+      ) {
+        throw incompleteReportError();
+      }
+      return observations;
+    }
+
+    if (!pagination.hasMore) return observations;
+
+    if (!pagination.nextCursor || seenCursors.has(pagination.nextCursor)) {
+      throw incompleteReportError();
+    }
+
+    seenCursors.add(pagination.nextCursor);
+    cursor = pagination.nextCursor;
+  }
+
+  throw incompleteReportError();
+}
+
 export const healthDataService = {
   async getObservations(
     context: ReadingContext,
@@ -75,7 +130,10 @@ export const healthDataService = {
     }
 
     try {
-      const { observations } = await api.listObservations(context.profileId, range);
+      const observations = await fetchAllServerObservations(
+        context.profileId,
+        range
+      );
       try {
         OfflineManager.cacheObservations(context.accountId, context.profileId, observations);
         // Return the merged cache: a reading that could not upload must stay
@@ -104,6 +162,70 @@ export const healthDataService = {
       }
       throw error;
     }
+  },
+
+  /**
+   * Load the complete report range from the server. Cached partial history is
+   * never substituted: offline or failed loads reject so the report and print
+   * stay unavailable instead of showing loaded-outside days as empty gaps.
+   */
+  async getReportObservations(
+    context: ReadingContext,
+    range: DateRange
+  ): Promise<{ observations: Observation[]; unconfirmedCount: number }> {
+    if (!OfflineManager.isOnline()) {
+      throw new Error(
+        'Connect to the internet to load the full date range. Dates that were not loaded are not shown as days without readings.'
+      );
+    }
+
+    let observations: Observation[];
+    try {
+      observations = await fetchAllServerObservations(
+        context.profileId,
+        range,
+        { rejectUnpaginatedCap: true }
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        OfflineManager.notifyAccessRevoked(context.accountId, context.profileId);
+        throw error;
+      }
+      if (error instanceof ApiError && error.status === 0) {
+        throw new Error(
+          'The server could not be reached to load the full date range. Dates that were not loaded are not shown as days without readings.'
+        );
+      }
+      throw error;
+    }
+
+    try {
+      OfflineManager.cacheObservations(
+        context.accountId,
+        context.profileId,
+        observations
+      );
+    } catch {
+      // The complete server response is authoritative even if the cache is full.
+    }
+
+    const unconfirmedCount = OfflineManager.getPendingWrites(context.accountId)
+      .filter((write) => write.profileId === context.profileId)
+      .map((write) =>
+        OfflineManager.asPendingObservation(
+          context.accountId,
+          context.profileId,
+          write.input
+        )
+      )
+      .filter((observation) => isWithinRange(observation, range)).length;
+
+    return {
+      observations: observations.filter(
+        (observation) => !observation.id.startsWith('local_')
+      ),
+      unconfirmedCount,
+    };
   },
 
   async addObservation(

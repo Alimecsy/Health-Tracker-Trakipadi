@@ -454,3 +454,144 @@ test('single readings are visible to members and hidden from non-members', async
     .set(auth(owner.token));
   assert.equal(unknown.status, 404);
 });
+
+test('pagination returns all 504 tied readings and a waking-date sleep entry without truncation', async () => {
+  const profileResponse = await request(app)
+    .post('/api/profiles')
+    .set(auth(owner.token))
+    .send({ displayName: 'Pagination Example' });
+  assert.equal(profileResponse.status, 201);
+  const profileId = profileResponse.body.profile.id;
+
+  // 126 days x 4 readings = 504 observations. Every reading on a day shares
+  // measured_at, and one INSERT gives them all the same created_at, so the
+  // page boundary falls inside a tie group that needs the id tie-breaker.
+  await pool.query(
+    `INSERT INTO observations (
+       profile_id, author_account_id, kind, measured_at,
+       bp_systolic_mmhg, bp_diastolic_mmhg, pulse_bpm
+     )
+     SELECT $1, $2, 'blood_pressure',
+            (((DATE '2026-01-01' + day_offset) + TIME '08:00')
+              AT TIME ZONE 'Africa/Lagos'),
+            110 + (day_offset % 20),
+            70 + slot,
+            60 + slot
+     FROM generate_series(0, 125) AS day_offset
+     CROSS JOIN generate_series(1, 4) AS slot`,
+    [profileId, owner.user.id]
+  );
+
+  // This sleep entry was entered after the selected range ended, but its
+  // waking date is the first day of the range, so it belongs in that range.
+  const sleepRow = await pool.query(
+    `INSERT INTO observations (
+       profile_id, author_account_id, kind, measured_at, waking_date, sleep_quality
+     )
+     VALUES ($1, $2, 'sleep_quality',
+             TIMESTAMP '2026-05-07 00:20:00' AT TIME ZONE 'Africa/Lagos',
+             DATE '2026-01-01', 2)
+     RETURNING id`,
+    [profileId, owner.user.id]
+  );
+
+  const range = {
+    startDate: '2026-01-01T00:00:00+01:00',
+    endDate: '2026-05-06T23:59:59.999+01:00',
+  };
+  const observationsUrl = `/api/profiles/${profileId}/observations`;
+
+  const firstPage = await request(app)
+    .get(observationsUrl)
+    .query(range)
+    .set(auth(owner.token));
+  assert.equal(firstPage.status, 200);
+  assert.equal(firstPage.body.observations.length, 500);
+  assert.equal(firstPage.body.pagination.limit, 500);
+  assert.equal(firstPage.body.pagination.hasMore, true);
+  assert.ok(firstPage.body.pagination.nextCursor);
+
+  const secondPage = await request(app)
+    .get(observationsUrl)
+    .query({ ...range, cursor: firstPage.body.pagination.nextCursor })
+    .set(auth(owner.token));
+  assert.equal(secondPage.status, 200);
+  assert.equal(secondPage.body.observations.length, 5);
+  assert.equal(secondPage.body.pagination.hasMore, false);
+  assert.equal(secondPage.body.pagination.nextCursor, null);
+
+  // The default page boundary splits the four tied readings from 2 January.
+  const lastOfFirst = firstPage.body.observations.at(-1);
+  const firstOfSecond = secondPage.body.observations[0];
+  assert.equal(lastOfFirst.measuredAt, firstOfSecond.measuredAt);
+  assert.equal(lastOfFirst.createdAt, firstOfSecond.createdAt);
+  assert.notEqual(lastOfFirst.id, firstOfSecond.id);
+
+  const all = [...firstPage.body.observations, ...secondPage.body.observations];
+  assert.equal(all.length, 505);
+  assert.equal(new Set(all.map((item) => item.id)).size, 505);
+  assert.equal(all.filter((item) => item.kind === 'sleep_quality').length, 1);
+  assert.equal(all.find((item) => item.kind === 'sleep_quality').id, sleepRow.rows[0].id);
+  assert.ok(
+    all.some(
+      (item) =>
+        item.kind === 'blood_pressure' &&
+        item.measuredAt === '2026-01-01T07:00:00.000Z'
+    )
+  );
+
+  // Follow smaller pages for the 504 blood-pressure rows alone as well.
+  const bpIds = [];
+  let cursor = null;
+  let pages = 0;
+  do {
+    const response = await request(app)
+      .get(observationsUrl)
+      .query({
+        ...range,
+        kind: 'blood_pressure',
+        limit: 200,
+        ...(cursor ? { cursor } : {}),
+      })
+      .set(auth(owner.token));
+    assert.equal(response.status, 200);
+    assert.equal(response.body.pagination.limit, 200);
+    assert.ok(response.body.observations.length <= 200);
+    bpIds.push(...response.body.observations.map((item) => item.id));
+    cursor = response.body.pagination.hasMore
+      ? response.body.pagination.nextCursor
+      : null;
+    assert.equal(Boolean(cursor), response.body.pagination.hasMore);
+    pages += 1;
+  } while (cursor);
+
+  assert.equal(pages, 3);
+  assert.equal(bpIds.length, 504);
+  assert.equal(new Set(bpIds).size, 504);
+
+  const invalidCursor = await request(app)
+    .get(observationsUrl)
+    .query({ ...range, cursor: 'not-a-real-cursor' })
+    .set(auth(owner.token));
+  assert.equal(invalidCursor.status, 400);
+  assert.equal(invalidCursor.body.code, 'invalid_cursor');
+
+  const invalidLimit = await request(app)
+    .get(observationsUrl)
+    .query({ ...range, limit: 501 })
+    .set(auth(owner.token));
+  assert.equal(invalidLimit.status, 400);
+  assert.equal(invalidLimit.body.code, 'invalid_limit');
+
+  // The report endpoint must summarize the complete range, not its first page.
+  const report = await request(app)
+    .get(`/api/profiles/${profileId}/reports`)
+    .query(range)
+    .set(auth(owner.token));
+  assert.equal(report.status, 200);
+  assert.equal(report.body.observations.length, 505);
+  assert.equal(report.body.summary.total, 505);
+  assert.equal(report.body.summary.counts.bloodPressure, 504);
+  assert.equal(report.body.summary.counts.sleepQuality, 1);
+  assert.equal(new Set(report.body.observations.map((item) => item.id)).size, 505);
+});

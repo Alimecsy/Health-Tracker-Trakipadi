@@ -186,12 +186,37 @@ export function formatTimeInZone(
   }).format(new Date(iso));
 }
 
+/** "Wed 10 Dec 2026 at 20:45" in the patient's zone. */
+export function formatDateTimeInZone(
+  iso: string,
+  timeZone: string = PILOT_TIME_ZONE
+): string {
+  return `${formatDateKeyWithYear(
+    dateKeyInZone(iso, timeZone)
+  )} at ${formatTimeInZone(iso, timeZone)}`;
+}
+
 /** "Wed 10 Dec" for a calendar date. */
 export function formatDateKey(dateKey: string): string {
   const date = new Date(`${dateKey}T12:00:00.000Z`);
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'UTC',
     weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  }).format(date);
+}
+
+/** "Wed 10 Dec 2026" for a dated report heading. */
+export function formatDateKeyWithYear(dateKey: string): string {
+  return `${formatDateKey(dateKey)} ${dateKey.slice(0, 4)}`;
+}
+
+/** "10 Dec" for compact chart axes. */
+export function formatShortDateKey(dateKey: string): string {
+  const date = new Date(`${dateKey}T12:00:00.000Z`);
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
     day: 'numeric',
     month: 'short',
   }).format(date);
