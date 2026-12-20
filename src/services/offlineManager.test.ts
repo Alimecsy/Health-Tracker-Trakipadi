@@ -889,6 +889,138 @@ describe('pending correction reconciliation', () => {
     expect(status.error).toContain('172/104 mmHg');
   });
 
+  it('does not overwrite a newer edit saved before Keep my change is tapped', async () => {
+    const input = bloodPressure({ bpSystolic: 150, bpDiastolic: 95 });
+    const { server, visible } = await reachableConflict(input);
+
+    // The user was shown the saved 165/100 (version 2) against their local
+    // 144/88 draft. Another device saves 172/104 (version 3) before they tap
+    // "Keep my change", so that first tap must not overwrite version 3.
+    await server.update(
+      PROFILE_ID,
+      server.rows[0].id,
+      { ...input, bpSystolic: 172, bpDiastolic: 104 },
+      { expectedVersion: 2 }
+    );
+    expect(server.rows[0]).toMatchObject({
+      bpSystolic: 172,
+      bpDiastolic: 104,
+      version: 3,
+    });
+
+    vi.mocked(api.updateObservation).mockClear();
+    await expect(
+      healthDataService.resolveObservationConflict(
+        { accountId: ACCOUNT_ID, profileId: PROFILE_ID },
+        visible,
+        'keep_local'
+      )
+    ).rejects.toThrow(/172\/104 mmHg/);
+
+    // No update was sent: version 3 is intact and the local draft is kept.
+    expect(vi.mocked(api.updateObservation)).not.toHaveBeenCalled();
+    expect(server.rows[0]).toMatchObject({
+      bpSystolic: 172,
+      bpDiastolic: 104,
+      version: 3,
+    });
+    const writes = OfflineManager.getPendingWrites(ACCOUNT_ID);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].input).toMatchObject({
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      clientObservationId: input.clientObservationId,
+    });
+    expect(writes[0].conflict?.serverObservation).toMatchObject({
+      bpSystolic: 172,
+      bpDiastolic: 104,
+      version: 3,
+    });
+
+    // The refreshed conflict is what Today now shows.
+    const afterFirstChoice = OfflineManager.getCachedObservations(
+      ACCOUNT_ID,
+      PROFILE_ID
+    );
+    expect(afterFirstChoice).toHaveLength(1);
+    expect(afterFirstChoice[0].bpSystolic).toBe(144);
+    const status = healthDataService.getStatus(ACCOUNT_ID, afterFirstChoice[0]);
+    expect(status.state).toBe('failed');
+    expect(status.conflict).toBe(true);
+    expect(status.error).toContain('172/104 mmHg');
+
+    // A second explicit choice, now made against version 3, succeeds through
+    // the guarded update.
+    const saved = await healthDataService.resolveObservationConflict(
+      { accountId: ACCOUNT_ID, profileId: PROFILE_ID },
+      afterFirstChoice[0],
+      'keep_local'
+    );
+    expect(saved).toMatchObject({
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      version: 4,
+    });
+    expect(vi.mocked(api.updateObservation)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.updateObservation)).toHaveBeenCalledWith(
+      PROFILE_ID,
+      server.rows[0].id,
+      expect.objectContaining({ bpSystolic: 144, bpDiastolic: 88 }),
+      { expectedVersion: 3 }
+    );
+    expect(server.rows).toHaveLength(1);
+    expect(server.rows[0]).toMatchObject({
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      version: 4,
+    });
+    expect(OfflineManager.getPendingWrites(ACCOUNT_ID)).toEqual([]);
+    expect(
+      OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)[0]
+    ).toMatchObject({ bpSystolic: 144, bpDiastolic: 88 });
+  });
+
+  it('confirms without overwriting when the newest saved row already matches the draft', async () => {
+    const input = bloodPressure({ bpSystolic: 150, bpDiastolic: 95 });
+    const { server, visible } = await reachableConflict(input);
+
+    // Another device saves exactly the values in the local draft before the
+    // user taps "Keep my change": confirming it overwrites nothing.
+    await server.update(
+      PROFILE_ID,
+      server.rows[0].id,
+      { ...input, bpSystolic: 144, bpDiastolic: 88 },
+      { expectedVersion: 2 }
+    );
+    expect(server.rows[0]).toMatchObject({
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      version: 3,
+    });
+
+    vi.mocked(api.updateObservation).mockClear();
+    const saved = await healthDataService.resolveObservationConflict(
+      { accountId: ACCOUNT_ID, profileId: PROFILE_ID },
+      visible,
+      'keep_local'
+    );
+
+    expect(saved).toMatchObject({
+      bpSystolic: 144,
+      bpDiastolic: 88,
+      version: 3,
+    });
+    expect(vi.mocked(api.updateObservation)).not.toHaveBeenCalled();
+    expect(server.rows[0]).toMatchObject({ bpSystolic: 144, version: 3 });
+    expect(OfflineManager.getPendingWrites(ACCOUNT_ID)).toEqual([]);
+    expect(
+      healthDataService.getStatus(
+        ACCOUNT_ID,
+        OfflineManager.getCachedObservations(ACCOUNT_ID, PROFILE_ID)[0]
+      )
+    ).toEqual({ state: 'saved', error: null });
+  });
+
   it('preserves author ownership instead of applying a correction to another author’s row', async () => {
     const server = fakeServer();
     wireServer(server);

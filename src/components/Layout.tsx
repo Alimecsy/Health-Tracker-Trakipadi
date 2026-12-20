@@ -26,21 +26,34 @@ const Layout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
     <div className="min-h-screen bg-gray-50">
       {showNavigation && (
         <header className="bg-white border-b border-gray-200">
-          <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-xs uppercase tracking-wide text-gray-500">Caring for</p>
-              <p className="font-semibold text-gray-900 truncate">
-                {activeProfile ? activeProfile.displayName : 'No profile yet'}
-              </p>
+          {/* On a narrow phone the name and role keep their own row and the
+              profile selector drops below at full width, so the selector
+              cannot squeeze the patient name down to a single letter. */}
+          <div className="max-w-4xl mx-auto px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0">
+                <p className="text-xs uppercase tracking-wide text-gray-500">Caring for</p>
+                <p className="font-semibold text-gray-900 truncate">
+                  {activeProfile ? activeProfile.displayName : 'No profile yet'}
+                </p>
+              </div>
+
+              {activeProfile && (
+                <span
+                  className={`shrink-0 text-xs font-medium px-2 py-1 rounded-full ${roleStyles[activeProfile.role]}`}
+                >
+                  {roleLabels[activeProfile.role]}
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {profiles.length > 1 && (
+            {profiles.length > 1 && (
+              <div className="sm:shrink-0 sm:w-64">
                 <select
                   aria-label="Active patient profile"
                   value={activeProfile?.id ?? ''}
                   onChange={(event) => setActiveProfile(event.target.value)}
-                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-base sm:py-2 sm:text-sm bg-white"
                 >
                   {profiles.map((profile) => (
                     <option key={profile.id} value={profile.id}>
@@ -48,16 +61,8 @@ const Layout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
                     </option>
                   ))}
                 </select>
-              )}
-
-              {activeProfile && (
-                <span
-                  className={`text-xs font-medium px-2 py-1 rounded-full ${roleStyles[activeProfile.role]}`}
-                >
-                  {roleLabels[activeProfile.role]}
-                </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </header>
       )}

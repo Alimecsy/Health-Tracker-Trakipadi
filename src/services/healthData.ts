@@ -288,8 +288,10 @@ export const healthDataService = {
 
   /**
    * Resolve a visible conflict after the user chooses which version to keep.
-   * Keeping the local correction re-reads the newest saved version first and
-   * uses its optimistic version guard so a later edit still cannot be lost.
+   * Keeping the local correction is bound to the saved version shown to the
+   * user: if the saved row has since changed, the conflict refreshes and the
+   * user must choose again, and its optimistic version guard still refuses
+   * an edit that lands after that check.
    */
   async resolveObservationConflict(
     context: ReadingContext,

@@ -860,9 +860,12 @@ export class OfflineManager {
   }
 
   /**
-   * Explicit user choice: keep the local correction and apply it over the
-   * latest saved revision the user was shown. The guarded update still refuses
-   * to overwrite an edit that lands between this check and the save.
+   * Explicit user choice: keep the local correction only over the saved
+   * revision the user was actually shown. If the saved row has moved beyond
+   * that version since it was displayed, the draft is kept, the displayed
+   * conflict is refreshed to the newer row, and the user must choose again
+   * against what they now see. The guarded update still refuses to overwrite
+   * an edit that lands between this check and the save.
    */
   static async resolveConflictKeepLocal(
     accountId: string,
@@ -893,11 +896,16 @@ export class OfflineManager {
       return { state: 'blocked', error: 'This reading cannot be corrected.' };
     }
 
+    // The exact saved row the user saw when they tapped "Keep my change".
+    // Their decision is bound to this version, not to whatever a fresh read
+    // happens to return.
+    const displayed = write.conflict.serverObservation;
+
     let latest: Observation;
     try {
       ({ observation: latest } = await api.getObservation(
         write.profileId,
-        write.conflict.serverObservation.id
+        displayed.id
       ));
     } catch (error) {
       if (error instanceof ApiError && [400, 403, 404].includes(error.status)) {
@@ -924,6 +932,22 @@ export class OfflineManager {
     if (observationMatchesInput(latest, write.input)) {
       this.confirmPendingWrite(accountId, write.id, write.profileId, latest);
       return { state: 'synced', observation: latest };
+    }
+
+    // Another device may have saved a newer revision after the user was
+    // shown `displayed` but before they tapped "Keep my change". Overwriting
+    // that unseen revision would silently lose it, so refresh the conflict
+    // to the newer row and require another explicit choice against it. A
+    // missing displayed version cannot prove the user saw this revision, so
+    // it is treated the same way; the matches-draft case above still
+    // confirms without a second choice because nothing would be overwritten.
+    if (
+      typeof displayed.version !== 'number' ||
+      latest.version !== displayed.version
+    ) {
+      const error = conflictMessageFor(latest);
+      this.markConflict(accountId, write.id, latest);
+      return { state: 'blocked', error };
     }
 
     if (typeof latest.version !== 'number') {
