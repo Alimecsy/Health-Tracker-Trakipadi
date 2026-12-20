@@ -551,6 +551,53 @@ describe('report chart alignment', () => {
   });
 });
 
+describe('blood pressure chart key', () => {
+  it('names systolic, diastolic and pulse beside the chart', async () => {
+    mockReport({
+      observations: [
+        observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 150, 95, {
+          pulse: 76,
+        }),
+      ],
+    });
+
+    renderPage();
+    chooseRange('2026-12-09', '2026-12-09');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('blood-pressure-key')).toBeTruthy()
+    );
+    const key = screen.getByTestId('blood-pressure-key');
+    expect(within(key).getByText('Systolic (mmHg)')).toBeTruthy();
+    expect(within(key).getByText('Diastolic (mmHg)')).toBeTruthy();
+    expect(within(key).getByText('Pulse (bpm, right axis)')).toBeTruthy();
+    // Each entry carries a coloured swatch matching its plotted line.
+    expect(key.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(3);
+  });
+
+  it('omits the pulse key entry when no pulse was recorded', async () => {
+    mockReport({
+      observations: [
+        observation(DAD_PROFILE.id, '2026-12-09T08:00:00.000Z', 150, 95, {
+          pulse: null,
+        }),
+      ],
+    });
+
+    renderPage();
+    chooseRange('2026-12-09', '2026-12-09');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('blood-pressure-key')).toBeTruthy()
+    );
+    const key = screen.getByTestId('blood-pressure-key');
+    expect(within(key).getByText('Systolic (mmHg)')).toBeTruthy();
+    expect(within(key).getByText('Diastolic (mmHg)')).toBeTruthy();
+    expect(within(key).queryByText(/Pulse/)).toBeNull();
+    expect(key.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(2);
+  });
+});
+
 describe('report availability', () => {
   it('keeps a 30-day report unavailable offline after only one week was cached', async () => {
     mocks.getReportObservations.mockRejectedValue(

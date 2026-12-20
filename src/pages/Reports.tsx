@@ -184,16 +184,62 @@ const contextStyles: Record<Exclude<ContextTone, null>, string> = {
 const ChartCard: React.FC<{
   title: string;
   note: string;
+  legend?: React.ReactNode;
   testId: string;
   children: React.ReactNode;
-}> = ({ title, note, testId, children }) => (
+}> = ({ title, note, legend, testId, children }) => (
   <div className="break-inside-avoid rounded-xl border border-gray-200 bg-white p-4 shadow-sm print:shadow-none">
     <h3 className="text-lg font-semibold text-gray-900">{title}</h3>
     <p className="mb-3 text-sm text-gray-600">{note}</p>
+    {legend}
     <div className="report-chart h-64" data-testid={testId}>
       {children}
     </div>
   </div>
+);
+
+// One source for the blood-pressure line colours so the visible chart key
+// always matches the plotted lines on screen and on paper, where there is
+// no interactive tooltip to name them.
+const BP_LINE_COLORS = {
+  systolic: '#1d4ed8',
+  diastolic: '#dc2626',
+  pulse: '#b45309',
+} as const;
+
+const BloodPressureKey: React.FC<{ hasPulse: boolean }> = ({ hasPulse }) => (
+  <ul
+    aria-label="Blood pressure and pulse chart key"
+    data-testid="blood-pressure-key"
+    className="mb-3 flex flex-wrap gap-x-5 gap-y-1.5 text-sm font-medium text-gray-800"
+  >
+    <li className="flex items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="inline-block h-[3px] w-7 shrink-0 rounded-full"
+        style={{ backgroundColor: BP_LINE_COLORS.systolic }}
+      />
+      Systolic (mmHg)
+    </li>
+    <li className="flex items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="inline-block h-[3px] w-7 shrink-0 rounded-full"
+        style={{ backgroundColor: BP_LINE_COLORS.diastolic }}
+      />
+      Diastolic (mmHg)
+    </li>
+    {hasPulse && (
+      <li className="flex items-center gap-2">
+        <span
+          aria-hidden="true"
+          className="inline-block h-[3px] w-7 shrink-0 rounded-full"
+          style={{ backgroundColor: BP_LINE_COLORS.pulse }}
+        />
+        Pulse (bpm, right axis)
+      </li>
+    )}
+  </ul>
 );
 
 const chartLabel = (
@@ -598,6 +644,7 @@ const Reports: React.FC = () => {
                     note={`Systolic and diastolic in mmHg${
                       hasPulse ? '; pulse in bpm on the right axis' : ''
                     }.`}
+                    legend={<BloodPressureKey hasPulse={hasPulse} />}
                     testId="chart-blood-pressure"
                   >
                     <ResponsiveContainer width="100%" height="100%">
@@ -636,7 +683,7 @@ const Reports: React.FC = () => {
                           type="monotone"
                           dataKey="systolic"
                           name="Systolic"
-                          stroke="#1d4ed8"
+                          stroke={BP_LINE_COLORS.systolic}
                           strokeWidth={2}
                           dot={{ r: 3 }}
                           unit=" mmHg"
@@ -648,7 +695,7 @@ const Reports: React.FC = () => {
                           type="monotone"
                           dataKey="diastolic"
                           name="Diastolic"
-                          stroke="#dc2626"
+                          stroke={BP_LINE_COLORS.diastolic}
                           strokeWidth={2}
                           dot={{ r: 3 }}
                           unit=" mmHg"
@@ -661,7 +708,7 @@ const Reports: React.FC = () => {
                             type="monotone"
                             dataKey="pulse"
                             name="Pulse"
-                            stroke="#b45309"
+                            stroke={BP_LINE_COLORS.pulse}
                             strokeWidth={2}
                             dot={{ r: 3 }}
                             unit=" bpm"
