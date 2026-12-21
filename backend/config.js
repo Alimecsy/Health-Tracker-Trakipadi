@@ -18,6 +18,10 @@ if (nodeEnv === 'test') {
 
 const config = {
   nodeEnv,
+  // Loopback by default: the API is reached through the local reverse proxy.
+  // API_HOST exists only so a developer can deliberately opt into a
+  // different bind for local testing; the pilot always uses 127.0.0.1.
+  host: process.env.API_HOST || '127.0.0.1',
   port: Number(process.env.PORT || 5001),
   appOrigin: process.env.APP_ORIGIN || 'http://localhost:3000',
   databaseUrl,

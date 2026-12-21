@@ -5,8 +5,8 @@ const { pool } = require('./db');
 async function start() {
   await pool.query('SELECT 1');
 
-  const server = app.listen(config.port, () => {
-    console.log(`Health Tracker API listening on http://localhost:${config.port}`);
+  const server = app.listen(config.port, config.host, () => {
+    console.log(`Health Tracker API listening on http://${config.host}:${config.port}`);
   });
 
   const shutdown = async (signal) => {

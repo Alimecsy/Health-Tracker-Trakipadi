@@ -14,6 +14,7 @@
     "db:reset": "node scripts/migrate.js --reset",
     "seed": "node scripts/seed.js",
     "provision:account": "node scripts/provisionAccount.js",
+    "provision:first-account": "node scripts/provisionFirstAccount.js",
     "test": "node --env-file=.env.test --test --test-concurrency=1 test/*.test.js",
     "test:reset": "node --env-file=.env.test scripts/migrate.js --reset"
   },
