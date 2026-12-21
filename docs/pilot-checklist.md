@@ -9,17 +9,22 @@ details offline — do not commit them to this public repository.
 ## 0. Before touching the phones — unit and device checks
 
 The app stores and displays glucose in **mg/dL only** (no unit conversion)
-and temperature in **°C only**. Confirm against the actual devices first:
+and temperature in **°C only**.
 
-- [ ] Glucose meter: note its display unit from the device itself.
-  - If it shows **mg/dL**, proceed.
-  - If it shows **mmol/L**, **stop**: entering those numbers would store
-    values ~18× too low. This needs an owner decision (device setting or a
-    reviewed app change) before any real glucose entry.
-- [ ] Thermometer: confirm it displays **°C** (if it has a °F mode, confirm
-  which mode it is in). The app has no °F entry.
+**Owner-confirmed (2026-12-20): the intended glucose meter and thermometer
+units match the current app — no conversion or unit changes are required.**
+The checks below are therefore confirmations, not open questions; they must
+still be observed on the phones during the walkthrough, and any discrepancy
+found there stops real entry until the owner re-confirms.
+
+- [ ] Glucose meter: confirm on the device (and on the phone entry screen)
+      that values are in **mg/dL**. If the phone ever shows the number
+      treated as mmol/L-scale (single digits), stop — that contradicts the
+      confirmation above.
+- [ ] Thermometer: confirm on the device and the phone entry screen that
+      temperature is in **°C**.
 - [ ] Note phone/browser models and OS versions for the findings log
-  (offline copy only).
+      (offline copy only).
 
 ## 1. Accounts and roles (two phones)
 
@@ -102,8 +107,11 @@ and temperature in **°C only**. Confirm against the actual devices first:
       corrections, and reports are unchanged after re-login if needed.
 - [ ] Record a reading, restart the API again, and confirm it is unchanged
       on both phones (data lives in the database, not process memory).
-- [ ] (Deployment step, owner-scheduled window) host reboot: service and
-      proxy return automatically; repeat the sign-in/history check.
+- [ ] Host reboot is **not** part of this pilot session: the host is shared
+      with other applications, so any reboot happens only in a separately
+      scheduled, separately approved maintenance window. If/when that window
+      occurs, repeat the sign-in/history check afterwards and log it there
+      — not as a pilot exit criterion.
 
 ## 7. Doctor-readable report on the phones
 

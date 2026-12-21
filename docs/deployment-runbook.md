@@ -14,8 +14,15 @@ user, outside the repository, and are never printed into tickets or logs.
 
 - **Frontend:** the Vite production build (`dist/`) served as static files by
   the host's existing reverse proxy. No Node process is needed to serve it.
-- **API:** the Express backend (`backend/server.js`) listening on loopback
-  only, proxied at `/api/` by the reverse proxy on the same HTTPS origin.
+- **API:** the Express backend (`backend/server.js`) bound explicitly to
+  `127.0.0.1` (Issue #11), proxied at `/api/` by the reverse proxy on the
+  same HTTPS origin. **Deployment gate:** the previously reviewed
+  `server.js` omitted the bind address, and its `localhost` log line did not
+  by itself prove a loopback-only socket. Do not expose the API until the
+  #11 loopback change is merged and the deployment evidence records a
+  verified loopback socket for the exact pilot port (e.g. `ss -tlnp` /
+  `lsof` showing `127.0.0.1:<port>` and not `*:<port>` or `[::]:<port>`),
+  plus a successful `GET /api/health` through the proxy.
 - **Database:** a dedicated pilot database in its own isolated Neon project
   (free plan, in the same region as the existing development project). It was
   created empty in preparation and verified to contain no tables. No
@@ -54,8 +61,8 @@ Pilot API environment:
 
 | Variable | Pilot value / rule |
 | --- | --- |
-| `DATABASE_URL` | Pilot database connection string (pooled endpoint for the API). The startup check fails fast if it is missing. |
-| `SESSION_SECRET` | At least 32 random characters. Startup refuses to boot without it. Changing it invalidates nothing server-side (sessions are database rows), but generate it once and keep it stable. |
+| `DATABASE_URL` | **Pooled** pilot connection string for the API process (Neon pooling endpoint; see <https://neon.com/docs/connect/connection-pooling>). The startup check fails fast if it is missing. Migrations and dumps must never use this pooled value — see the direct-connection rule below. |
+| `SESSION_SECRET` | At least 32 random characters. Startup refuses to boot without it. **Treat as immutable:** session tokens are looked up by an HMAC keyed with this secret (`lib/auth.js`), so changing it makes every existing token unfindable even though the session rows remain. Rotation therefore forces every signed-in phone to re-authenticate (planned logout-everywhere event, not a silent fix). Generate once, keep stable, back up with the env file. |
 | `SESSION_TTL_HOURS` | Optional; default `24`. |
 | `APP_ORIGIN` | The exact public `https://` origin of the pilot site, no trailing path. Used as the single allowed CORS origin. |
 | `PORT` | Loopback port for the API (unused loopback ports only; bind stays on the host, the proxy is the only entry point). |
@@ -66,6 +73,28 @@ Frontend build-time configuration:
 | Variable | Pilot value / rule |
 | --- | --- |
 | `VITE_API_URL` | **`/api`** (same-origin relative path). This is baked into the bundle at build time. If it is unset, the bundle defaults to `http://localhost:5001/api`, which phones cannot reach — the build check in §4 must confirm the built assets contain no `localhost:5001` reference. |
+
+**Direct connection for migrations and dumps (scoped, one operation at a
+time).** The API's pooled connection multiplexes sessions and must not be
+used for work that needs session state: `scripts/migrate.js` takes a
+*session-level* advisory lock, and `pg_dump`/`pg_restore` need a direct
+endpoint. The operator shell additionally defines `DATABASE_URL_DIRECT`
+(the non-pooler pilot connection string; a shell-only name, not an
+application config variable) and uses it for exactly one scoped operation,
+then unsets it:
+
+```sh
+set -a; . <secret-env-file>; set +a   # loads values without typing or printing them
+DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js
+unset DATABASE_URL_DIRECT
+```
+
+The value is only ever referenced by variable expansion — never typed as an
+argument, echoed, or logged. Invoke Node directly as shown: npm is only a
+wrapper around the same command, and the service user on the host may have
+Node without npm on its `PATH`. The API service itself always receives the
+pooled `DATABASE_URL` from its `EnvironmentFile` and never sees the direct
+value.
 
 Development/test-only variables that must **not** be set for the pilot API:
 `SEED_PASSWORD`, `TEST_DATABASE_URL` (with `NODE_ENV=test`), and
@@ -88,9 +117,29 @@ artifacts. The host then only unpacks and restarts.
 2. Install backend production dependencies in the staging copy
    (`npm ci --omit=dev` in `backend/`). The backend dependencies are pure
    JavaScript; the same build works on the host's Node 20+ runtime.
-3. Package one release: `frontend dist/`, `backend/` (including
-   `migrations/`), `package.json` files, and this runbook at
-   `releases/<git-sha>/` on the host, owned by the service user.
+3. Package one release by **explicit allowlist** — copy only the paths
+   below, never the working tree wholesale (a checkout contains a
+   development `backend/.env`, logs, and dumps that must not ship):
+
+   ```sh
+   mkdir -p releases/<git-sha>/backend
+   cp -R dist releases/<git-sha>/dist
+   rsync -a backend/server.js backend/app.js backend/config.js backend/db.js \
+     backend/package.json backend/package-lock.json \
+     backend/lib backend/routes backend/scripts backend/migrations \
+     releases/<git-sha>/backend/
+   cp docs/deployment-runbook.md releases/<git-sha>/
+   # Install production deps into releases/<git-sha>/backend/node_modules in staging.
+   find releases/<git-sha> \( -name '.env*' -o -name '*.pem' -o -name '*.key' \
+     -o -name '*.log' -o -name '*.dump' -o -name '*.sql.dump' \) -print
+   ```
+
+   The `find` verification must print nothing (the shipped
+   `backend/migrations/*.sql` files are allowlisted code, not dumps).
+   Credentials, environment files, application logs, and database dumps are
+   excluded by construction, and the check proves it before anything leaves
+   the build machine. The release directory on the host is owned by the
+   service user.
 4. Point the service at the release through a `current` symlink (see §7).
    Keep at least the previous release for rollback (§9).
 
@@ -100,10 +149,13 @@ runtime if dependencies are shipped pre-installed).
 
 ## 5. Database migrations
 
-- Apply with `npm run migrate` from the release's `backend/` directory using
-  the pilot `EnvironmentFile`. Migrations run in filename order inside
-  per-file transactions under an advisory lock, and applied files are
-  recorded in `schema_migrations`, so re-running is a no-op.
+- Apply with the **direct** (non-pooled) connection, scoped to that one
+  operation (§3), invoking Node directly from the release's `backend/`
+  directory: `DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js`.
+  `migrate.js` takes a session-level advisory lock — correct on a direct
+  connection, unsafe through the pooler. Migrations run in filename order
+  inside per-file transactions and applied files are recorded in
+  `schema_migrations`, so re-running is a no-op.
 - Current set: accounts/sessions, profiles/memberships, invitations,
   observations, observation context (explicit waking date and reported
   glucose context), and the optimistic row `version` used by conflict
@@ -114,31 +166,34 @@ runtime if dependencies are shipped pre-installed).
   that is what makes code-only rollback (§9) safe.
 - **Never** run `npm run db:reset` on the pilot database.
 
-## 6. First owner on an empty database — open decision (blocker)
+## 6. First owner on an empty database
 
-There is currently **no supported production bootstrap path** for the first
-account on an empty pilot database:
+There is now a supported bootstrap path, implemented in the separate
+Issue #11 code PR (this runbook PR remains documentation-only):
 
-- There is no registration endpoint, by design (pilot accounts are created
-  by an operator).
-- `npm run provision:account` creates an invited account, but it refuses to
-  run unless an outstanding invitation already exists for that email — which
-  cannot exist before the first owner exists.
-- `npm run seed` can create accounts on an empty database, but only the
-  fixed synthetic development fixtures. It must not be used for the pilot.
+- `npm run provision:first-account` (operator-only CLI, no HTTP endpoint)
+  creates **exactly one verified account and nothing else**. It requires
+  the operator to pass both `--confirm-email-verified` (independent,
+  out-of-band verification by the operator) and `--confirm-target
+  <database-name>` matching the connected database, and it prompts for the
+  password twice with echo disabled — never as an argument, never printed.
+- The empty-check and insert are atomic: one transaction under a
+  transaction-scoped advisory lock refuses if *any* account exists, so
+  concurrent attempts (same or different emails) cannot both succeed, and
+  failures roll back.
+- The person then signs in normally and creates the first patient profile
+  through the existing UI, becoming its owner.
+- The invitee path is unchanged: `provision:account` still requires an
+  outstanding invitation, and the seed script still creates only synthetic
+  development fixtures. Neither is a bootstrap shortcut.
 
-Safe path proposed for review (not yet implemented): a small reviewed
-operator script, modelled on `provision:account`, that creates exactly one
-verified account and refuses to run if any account already exists. The
-password is supplied through an interactive hidden prompt
-(`read -s`-style input exported to the provisioning variable for that one
-command, never typed as a command-line argument, never echoed), the operator
-confirms the email out-of-band first, and afterwards the new owner signs in
-and creates the first patient profile through the normal UI, becoming its
-owner. Until that script (or an owner-approved equivalent) is reviewed and
-merged, deployment should not proceed past database creation.
-
-Do not improvise around this with hand-written SQL password hashes.
+**Target separation for this rule.** The CLI was developed and tested only
+against disposable synthetic databases. At deployment time it runs exactly
+once, against the pilot database, with the intended owner present; the
+pilot's first login is reserved for that intended owner. Synthetic accounts
+from development/test fixtures must never be created on the pilot database,
+and `seed` must never be run against it. The pilot database is also never
+reset (§2, §5).
 
 ## 7. HTTPS, proxy, service, and restart
 
@@ -159,11 +214,29 @@ and renews the certificate automatically. Requirements and limits:
   dependency for a same-origin app that the existing proxy can serve).
 
 On the chosen host the proxy listens on 80/443 publicly and application
-ports are loopback-only. The pilot API uses a free loopback port; the static
-frontend is served by the proxy from the release directory with a
-single-page-app fallback to `index.html`, and `/api/` is proxied to the
-loopback API. Add the site block, validate the proxy configuration, then
-reload — never restart unrelated services for this.
+ports are loopback-only. The pilot API uses a free loopback port. Caddy
+routing must preserve the `/api/` prefix (no prefix stripping) and limit
+the static root to the frontend `dist/` directory of the current release
+only — never the repository root or the backend directory:
+
+```caddyfile
+<pilot-hostname> {
+	 handle /api/* {
+		 reverse_proxy 127.0.0.1:5001
+	 }
+
+	 handle {
+		 root * <app-dir>/current/dist
+		 try_files {path} /index.html
+		 file_server
+	 }
+}
+```
+
+(`127.0.0.1:5001` is the #11 loopback bind from §1; the static root contains
+only built assets — no `.env`, source, or backend files.) Add the site
+block, validate the proxy configuration (`caddy validate`), then reload —
+never restart unrelated services for this.
 
 ### Service definition (template)
 
@@ -190,9 +263,13 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 ```
 
-`MemoryMax` caps the API well above its observed pilot-sized working set so
-a leak or spike cannot starve the host's other applications; the database
-connection pool is capped at 10 in code.
+`MemoryMax` is a **provisional** starting cap (256M), not a measured
+guarantee: it sits well above the API's expected pilot-sized working set so
+a leak or spike cannot starve the host's other applications, and the
+database connection pool is capped at 10 in code. Measure the API's actual
+resident memory during the synthetic smoke/pilot soak (service
+`MemoryCurrent`) and adjust the cap by a reviewed change if measurements
+demand it.
 
 ### Restart behaviour (verified in code)
 
@@ -203,36 +280,65 @@ connection pool is capped at 10 in code.
   cached readings, token, and active-profile selection. Reopening the app
   offline after sign-out must show the sign-in screen only (pilot checklist
   verifies this on a real phone).
-- Host restart: the service starts on boot (`WantedBy=multi-user.target`);
-  the proxy is already configured to start on the host.
+- Host restart is **outside the pilot walkthrough**: rebooting a shared
+  host affects other applications, so it happens only if separately
+  scheduled and approved with the host's other users — not as a pilot
+  checklist step. (The service is installed to start on boot regardless,
+  `WantedBy=multi-user.target`, whenever such an approved reboot occurs.)
 
 ## 8. Backup and isolated restore
 
 Backup (before migrations, and on a schedule decided by the owner):
 
 - Neon point-in-time recovery / a pre-change branch on the pilot project is
-  the primary safety net; additionally take a logical dump
-  (`pg_dump` custom format) to encrypted storage off the host. Database
-  credentials are referenced by variable name only in commands run from the
-  service environment.
+  the primary safety net; additionally take a logical dump with `pg_dump`
+  over the **direct** (non-pooled) connection, referenced only by variable
+  expansion scoped to that one operation (§3), to encrypted storage off the
+  host. Prefer a dump client matching the server's major version.
 
-Isolated restore (rehearsal procedure; to be executed as its own reviewed
-step against a scratch target, never against the pilot database):
+Isolated restore rehearsal — **executed locally** (procedure below is the
+record of the rehearsal actually run, against disposable synthetic targets
+only; the pilot database was not involved):
 
-1. Create a throwaway database/branch from the backup.
-2. Restore with `pg_restore --clean --if-exists` using that target's
-   connection string.
-3. Run `npm run migrate` against the restored target (no-op if the dump
-   already includes `schema_migrations`).
-4. Point a staging API instance at the restored target via its environment
-   and smoke-test sign-in and reading history with synthetic accounts only.
-5. Delete the throwaway target when the rehearsal is signed off.
+1. **Separate targets.** Seed an isolated *synthetic source* database
+   (disposable test database with synthetic fixtures), dump it, and restore
+   into a *distinct empty disposable target* (a throwaway local PostgreSQL
+   cluster created for the rehearsal). Synthetic accounts exist only on
+   these disposable targets — never on the pilot.
+2. **Verify target identity before any write.** Confirm the target's
+   `current_database()` equals the intended disposable target name, it is
+   not the source, and its public schema contains **zero tables**. If any
+   check fails, stop. Because the verified-empty target needs no cleaning,
+   never use destructive `--clean` semantics against a non-empty or
+   pre-existing target.
+3. **Restore fail-on-error.** Restore with errors as hard failures (e.g.
+   `psql -v ON_ERROR_STOP=1`, or `pg_restore` with its exit status checked);
+   any error aborts the rehearsal. Note on versions: the rehearsal source
+   server was one major version newer than the local rehearsal target, so
+   dump-only lines for features the target lacks (newer `SET` parameters,
+   psql meta-commands, column storage parameters) were stripped; a
+   deployment rehearsal should restore into a same-major-version target
+   (e.g. a Neon branch) and need no stripping.
+4. **Compare records and roles.** Row counts matched source-vs-target
+   exactly afterwards: accounts, patient profiles, memberships by role,
+   invitations, observations by kind, plus spot sums (e.g. blood-pressure
+   systolic total, fasting-context and waking-date counts).
+5. **Test login on the restored target.** Point a local API instance at the
+   restored target purely through its environment and sign in with the
+   synthetic source's owner account: login succeeded and the profile list
+   showed the expected owner membership. The rehearsal target and dump were
+   deleted afterwards.
 
-Local evidence available today: every backend test run rebuilds the
-disposable test database from these exact migrations and reseeds it
-(44/44 passing), and the reset guard refuses non-disposable targets. The
-pilot restore itself has **not** been executed yet and remains part of the
-deployment-step checklist.
+A seed run is **not** restore evidence: seeding proves migration+fixture
+creation, while the rehearsal above additionally proves dump/restore
+fidelity and login against restored data. Re-running the backend suite's
+reset-and-seed cycle remains useful regression evidence for migrations, but
+must be reported as such, not as a restore.
+
+Not yet done (deployment step): a restore rehearsal into a same-major
+Neon branch of the pilot project using a pilot backup, once the pilot
+database holds data worth protecting. The pilot database is never used as
+a rehearsal source or target, and is never reset.
 
 ## 9. Rollback
 
@@ -246,14 +352,37 @@ the columns are nullable/defaulted and older code simply does not read
 them. If a migration itself fails, its transaction rolls back and the
 previous release remains the running one.
 
-## 10. Deployment smoke checks (synthetic data only)
+**First deployment (no previous release to roll back to):** stop/disable
+the service and remove or disable the pilot site block in the proxy
+(reload), leaving the pilot database untouched and preserved. Fix forward
+with a corrected build, or — only with explicit owner approval, because it
+is a destructive restore into the pilot database — restore the
+pre-migration backup taken in §8. Never reset the pilot database to escape
+a failed first deployment, and never point the pilot service at the
+development or test databases as a shortcut.
 
-1. `GET /api/health` returns `200` through the public HTTPS origin.
-2. Sign in with a synthetic account on a phone browser; record one reading
-   of each kind; confirm it survives an API restart.
-3. Open the report and print it; confirm the patient label, chart key, and
-   dated record print legibly (§ pilot checklist).
-4. Sign out; reopen offline; confirm no readings are visible.
+## 10. Deployment smoke checks — two separate targets
+
+**Synthetic smoke (disposable targets only).** Restore/login behaviour is
+proven on the rehearsal target (§8), never on the pilot. Synthetic accounts
+and readings from that rehearsal must not be copied into the pilot.
+
+**Pilot first-login smoke (intended owner only).** After the operator
+creates the first account with the #11 CLI against the pilot database
+(owner present, §6):
+
+1. `GET /api/health` returns `200` through the public HTTPS origin, and the
+   listening socket evidence from §1 (loopback-only) is recorded.
+2. The intended owner signs in on a phone browser (the pilot's first login
+   is reserved for them — no synthetic account signs into the pilot).
+3. Create the first (real) patient profile through the UI, then record and
+   correct one reading of each kind with synthetic *values* entered by the
+   owner for this check if they wish, confirming persistence across an API
+   restart. Delete nothing; these are the pilot's first real records only
+   once the owner confirms the walkthrough is over.
+4. Open the report and print it; confirm the patient label, chart key, and
+   dated record print legibly (pilot checklist).
+5. Sign out; reopen offline; confirm no readings are visible; sign back in.
 
 ## 11. Host recommendation from the assessment
 
