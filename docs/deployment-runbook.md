@@ -74,27 +74,39 @@ Frontend build-time configuration:
 | --- | --- |
 | `VITE_API_URL` | **`/api`** (same-origin relative path). This is baked into the bundle at build time. If it is unset, the bundle defaults to `http://localhost:5001/api`, which phones cannot reach — the build check in §4 must confirm the built assets contain no `localhost:5001` reference. |
 
-**Direct connection for migrations and dumps (scoped, one operation at a
-time).** The API's pooled connection multiplexes sessions and must not be
-used for work that needs session state: `scripts/migrate.js` takes a
-*session-level* advisory lock, and `pg_dump`/`pg_restore` need a direct
-endpoint. The operator shell additionally defines `DATABASE_URL_DIRECT`
-(the non-pooler pilot connection string; a shell-only name, not an
-application config variable) and uses it for exactly one scoped operation,
-then unsets it:
+**Two separate secret sources — never mix them.**
+
+- **Runtime (API service):** the service `EnvironmentFile` contains only
+  the pooled runtime values (`DATABASE_URL`, `SESSION_SECRET`, `PORT`,
+  `API_HOST=127.0.0.1`, `APP_ORIGIN`, `NODE_ENV`, `SESSION_TTL_HOURS`). The
+  direct connection string is **never** in this file and the API process
+  never receives it.
+- **Operator (one scoped invocation):** a separate operator-only env file
+  (different path, same `0600` discipline, never the service file) holds
+  `DATABASE_URL_DIRECT`. It is loaded only inside a subshell wrapped around
+  a single migration/dump/restore command, so no credential is exported
+  into the parent shell and nothing persists after the command:
 
 ```sh
-set -a; . <secret-env-file>; set +a   # loads values without typing or printing them
-DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js
-unset DATABASE_URL_DIRECT
+(
+  set -a; . <operator-env-file>; set +a
+  test -n "${DATABASE_URL_DIRECT:?operator direct URL is required}"
+  # Verify endpoint + target identity BEFORE any write (prints db name only):
+  case "$DATABASE_URL_DIRECT" in *-pooler.*) echo "refusing pooled endpoint for direct work"; exit 1;; esac
+  psql "$DATABASE_URL_DIRECT" -At -c 'select current_database()'
+  DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js
+)
 ```
 
-The value is only ever referenced by variable expansion — never typed as an
-argument, echoed, or logged. Invoke Node directly as shown: npm is only a
-wrapper around the same command, and the service user on the host may have
-Node without npm on its `PATH`. The API service itself always receives the
-pooled `DATABASE_URL` from its `EnvironmentFile` and never sees the direct
-value.
+The checks inside the subshell must confirm: the value is non-empty
+(required-expansion fails the command otherwise), the endpoint is the
+non-pooled host, and `current_database()` prints exactly the expected pilot
+database name. Only then does the migration run with
+`DATABASE_URL` pointed at the direct value by prefix assignment — the
+value itself is never typed, echoed, or logged. Invoke Node directly as
+shown: npm is only a wrapper around the same command, and the service user
+on the host may have Node without npm on its `PATH`. The subshell exits
+with the command; credentials do not remain in the parent shell.
 
 Development/test-only variables that must **not** be set for the pilot API:
 `SEED_PASSWORD`, `TEST_DATABASE_URL` (with `NODE_ENV=test`), and
@@ -183,6 +195,12 @@ Issue #11 code PR (this runbook PR remains documentation-only):
   failures roll back.
 - The person then signs in normally and creates the first patient profile
   through the existing UI, becoming its owner.
+- **First use is gated on the corrected interactive prompt:** the CLI must
+  be the version from the #11 implementation PR (#12) as revised in review,
+  where terminal echo suppression must succeed before any prompt or read
+  (aborting with no provisioning on failure, restoring terminal state on
+  completion/error/interruption). Do not use an earlier prompt revision for
+  the pilot's first account.
 - The invitee path is unchanged: `provision:account` still requires an
   outstanding invitation, and the seed script still creates only synthetic
   development fixtures. Neither is a bootstrap shortcut.
@@ -361,28 +379,34 @@ pre-migration backup taken in §8. Never reset the pilot database to escape
 a failed first deployment, and never point the pilot service at the
 development or test databases as a shortcut.
 
-## 10. Deployment smoke checks — two separate targets
+## 10. Deployment smoke checks — pilot starts empty
 
-**Synthetic smoke (disposable targets only).** Restore/login behaviour is
-proven on the rehearsal target (§8), never on the pilot. Synthetic accounts
-and readings from that rehearsal must not be copied into the pilot.
+**No synthetic observations ever go on the pilot.** All synthetic entry,
+correction, retry, conflict, restart, and two-phone role tests run only
+against an isolated disposable environment (the §8 rehearsal target or an
+equivalent disposable deployment) on a **distinct origin** with clean
+browser profiles. Before switching any device/browser between that
+environment and the pilot, verify it is signed out and carries no pending
+synthetic writes or sessions. Never point the pilot service at the test
+database, and never point a synthetic environment at the pilot database.
+The pilot starts with an **empty history**; only genuine observations
+entered by the intended users belong on the real profile.
 
-**Pilot first-login smoke (intended owner only).** After the operator
-creates the first account with the #11 CLI against the pilot database
-(owner present, §6):
+**Pilot first-login smoke (intended owner only):**
 
 1. `GET /api/health` returns `200` through the public HTTPS origin, and the
-   listening socket evidence from §1 (loopback-only) is recorded.
-2. The intended owner signs in on a phone browser (the pilot's first login
-   is reserved for them — no synthetic account signs into the pilot).
-3. Create the first (real) patient profile through the UI, then record and
-   correct one reading of each kind with synthetic *values* entered by the
-   owner for this check if they wish, confirming persistence across an API
-   restart. Delete nothing; these are the pilot's first real records only
-   once the owner confirms the walkthrough is over.
-4. Open the report and print it; confirm the patient label, chart key, and
-   dated record print legibly (pilot checklist).
-5. Sign out; reopen offline; confirm no readings are visible; sign back in.
+   listening-socket evidence from §1 (loopback-only) is recorded.
+2. The intended owner signs in on a phone browser — the pilot's first login
+   is reserved for them; no synthetic account signs into the pilot.
+3. Through the UI, create the first patient profile and confirm Today and
+   Reports show an **empty history** ("No saved readings in this range" /
+   no readings recorded) — the correct pilot starting state.
+4. Sign out; reopen offline; confirm no readings or profile details are
+   visible; sign back in as the owner.
+5. Enter the first **genuine** observations only as part of the normal
+   pilot walkthrough (checklist), not as throwaway smoke data. Synthetic
+   smoke of entry/correction/retry/restart already happened on the
+   disposable environment above.
 
 ## 11. Host recommendation from the assessment
 

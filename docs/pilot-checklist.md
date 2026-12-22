@@ -2,9 +2,24 @@
 
 Purpose: prove the integrated Stage 1 criteria on real phones with
 **synthetic accounts and synthetic readings only**, before any real patient
-data is entered. Work through this after deployment (§ deployment runbook)
-with the owner present. Keep the completed copy, screenshots, and device
-details offline — do not commit them to this public repository.
+data is entered. Work through this with the owner present. Keep the
+completed copy, screenshots, and device details offline — do not commit
+them to this public repository.
+
+**Environment rule (explicit target).** Every synthetic step in §§1–7 runs
+only against an **isolated disposable environment**: the restored rehearsal
+target from runbook §8 / an equivalent disposable deployment, served from a
+**distinct origin** from the pilot and used in **clean browser profiles**
+(fresh profiles with no pilot session or pending writes). Before switching
+any device or browser between that environment and the pilot, sign out and
+verify there are no pending synthetic writes or stored sessions carrying
+over. Never switch the pilot service to a test database, never point a
+synthetic environment at the pilot database, and never enter synthetic
+readings on the pilot — it starts with an empty history, and only genuine
+observations from the intended users belong on the real profile. The
+pilot-facing checks are §5's sign-out behaviour (on the disposable
+environment) plus the runbook §10 first-login steps with the intended
+owner.
 
 ## 0. Before touching the phones — unit and device checks
 
@@ -91,7 +106,7 @@ found there stops real entry until the owner re-confirms.
       previous patient's results from screen, and any pending write stays
       attached to its original patient.
 
-## 5. Sign-out followed by offline reopen
+## 5. Sign-out followed by offline reopen (disposable environment)
 
 - [ ] Sign out on Phone 1. Confirm the sign-in screen.
 - [ ] Enable airplane mode and reopen/reload the app: still the sign-in
