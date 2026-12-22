@@ -211,6 +211,81 @@ test('CLI creates the first account from hidden stdin entry and never prints the
   assert.equal(rows[0].email, 'cli-owner@example.test');
 });
 
+function runPty(mode, email, password) {
+  const helper = path.join(__dirname, 'helpers', 'pty_password_runner.py');
+  const result = spawnSync(
+    'python3',
+    [
+      helper,
+      mode,
+      process.execPath,
+      path.join(BACKEND_DIR, 'scripts/provisionFirstAccount.js'),
+      BACKEND_DIR,
+      email,
+      'PTY Owner',
+      TEST_DATABASE,
+      password,
+    ],
+    { cwd: BACKEND_DIR, encoding: 'utf8', timeout: 90000, env: process.env }
+  );
+  return result;
+}
+
+function parsePtyResult(result) {
+  const line = (result.stdout || '').trim().split('\n').filter(Boolean).pop();
+  return JSON.parse(line);
+}
+
+test('PTY: interactive entry hides the secret and restores echo afterwards', async (t) => {
+  await resetEmpty();
+  const secret = 'pty-hidden-password-value-7';
+  const result = runPty('normal', 'pty-owner@example.test', secret);
+  if (result.error && result.error.code === 'ENOENT') {
+    t.skip('python3 unavailable for PTY helper');
+    return;
+  }
+  const parsed = parsePtyResult(result);
+  assert.equal(parsed.exitCode, 0, parsed.transcriptRedacted);
+  assert.equal(parsed.passwordInTranscript, false);
+  assert.equal(parsed.echoRestored, true);
+  assert.equal(result.stdout.includes(secret), false);
+
+  const rows = await accountRows();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].email, 'pty-owner@example.test');
+});
+
+test('PTY: unavailable stty aborts before the prompt and creates no account', async (t) => {
+  await resetEmpty();
+  const secret = 'pty-no-stty-password-value-7';
+  const result = runPty('no-stty', 'pty-nostty@example.test', secret);
+  if (result.error && result.error.code === 'ENOENT') {
+    t.skip('python3 unavailable for PTY helper');
+    return;
+  }
+  const parsed = parsePtyResult(result);
+  assert.notEqual(parsed.exitCode, 0);
+  assert.equal(parsed.promptsSeen, 0, 'prompt must not appear before echo suppression succeeds');
+  assert.equal(parsed.passwordInTranscript, false);
+  assert.equal(parsed.echoRestored, true);
+  assert.equal((await accountRows()).length, 0);
+});
+
+test('PTY: SIGINT cancellation restores echo and creates no account', async (t) => {
+  await resetEmpty();
+  const secret = 'pty-cancel-password-value-7';
+  const result = runPty('cancel', 'pty-cancel@example.test', secret);
+  if (result.error && result.error.code === 'ENOENT') {
+    t.skip('python3 unavailable for PTY helper');
+    return;
+  }
+  const parsed = parsePtyResult(result);
+  assert.notEqual(parsed.exitCode, 0);
+  assert.equal(parsed.passwordInTranscript, false);
+  assert.equal(parsed.echoRestored, true, 'terminal echo must be restored after cancellation');
+  assert.equal((await accountRows()).length, 0);
+});
+
 test('preserves existing accounts and invitation rules when accounts already exist', async () => {
   await resetEmpty();
   await seedFixtures({ password: process.env.SEED_PASSWORD });

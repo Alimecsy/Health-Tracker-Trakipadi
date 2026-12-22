@@ -16,11 +16,10 @@
  *     --email owner@example.org --name "Owner Name" \
  *     --confirm-email-verified --confirm-target <database-name>
  */
-const fs = require('fs');
-const { execFileSync } = require('child_process');
 const { ZodError } = require('zod');
 const { pool } = require('../db');
 const { createFirstAccount, FirstAccountError } = require('../lib/firstAccount');
+const { promptSecret, PasswordPromptError } = require('../lib/securePasswordPrompt');
 
 function option(name) {
   const index = process.argv.indexOf(name);
@@ -36,43 +35,6 @@ function usage() {
       '--confirm-email-verified --confirm-target <database-name>\n' +
       'The password is prompted for twice with echo disabled; it is never an argument.'
   );
-}
-
-function readLineFromStdin() {
-  const chunks = [];
-  const buffer = Buffer.alloc(1);
-  for (;;) {
-    const bytesRead = fs.readSync(0, buffer, 0, 1, null);
-    if (bytesRead === 0) break; // EOF
-    const byte = buffer[0];
-    if (byte === 10) break; // \n
-    chunks.push(byte);
-  }
-  return Buffer.from(chunks).toString('utf8').replace(/\r$/, '');
-}
-
-function setEcho(enabled) {
-  try {
-    execFileSync('stty', [enabled ? 'echo' : '-echo'], { stdio: 'inherit' });
-  } catch {
-    // Non-TTY stdin (piped input) has no echo to disable.
-  }
-}
-
-function promptSecret(label) {
-  const interactive = Boolean(process.stdin.isTTY);
-  if (interactive) {
-    process.stderr.write(label);
-    setEcho(false);
-  }
-  try {
-    return readLineFromStdin();
-  } finally {
-    if (interactive) {
-      setEcho(true);
-      process.stderr.write('\n');
-    }
-  }
 }
 
 async function main() {
@@ -92,8 +54,8 @@ async function main() {
     return;
   }
 
-  const password = promptSecret('New account password: ');
-  const confirmation = promptSecret('Confirm password: ');
+  const password = await promptSecret('New account password: ');
+  const confirmation = await promptSecret('Confirm password: ');
   if (password !== confirmation) {
     console.error('Passwords did not match. Nothing was created.');
     process.exitCode = 1;
@@ -122,7 +84,7 @@ main()
         'First-account input is invalid:',
         error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
       );
-    } else if (error instanceof FirstAccountError) {
+    } else if (error instanceof FirstAccountError || error instanceof PasswordPromptError) {
       console.error(`First-account provisioning refused: ${error.message}`);
     } else {
       console.error('First-account provisioning failed:', error.message);
