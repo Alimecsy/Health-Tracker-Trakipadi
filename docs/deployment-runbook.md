@@ -82,31 +82,85 @@ Frontend build-time configuration:
   direct connection string is **never** in this file and the API process
   never receives it.
 - **Operator (one scoped invocation):** a separate operator-only env file
-  (different path, same `0600` discipline, never the service file) holds
-  `DATABASE_URL_DIRECT`. It is loaded only inside a subshell wrapped around
-  a single migration/dump/restore command, so no credential is exported
-  into the parent shell and nothing persists after the command:
+  (different path, same `0600` discipline, never the service file) defines
+  exactly three values: `DATABASE_URL_DIRECT` (non-pooled pilot connection
+  string), `EXPECTED_DATABASE` (independently specified expected database
+  name), and `EXPECTED_DIRECT_HOST` (independently specified direct
+  endpoint hostname). It does **not** contain the runtime `SESSION_SECRET`.
 
+**Canonical migration invocation.** Migrations run only through this one
+invocation (referenced from §5; there is no unguarded shortcut). It unsets
+any inherited settings first — so inherited-only values can never satisfy
+it — then sources the operator file inside a subshell, requires all three
+operator values, runs a Node preflight with the installed `pg` client
+(same `DATABASE_URL` expansion, production mode), and only on preflight
+success runs the migration with that same expansion. The checked target is
+therefore the migrated target. Any failure (source error, missing value,
+pooled/unexpected endpoint, query/connect failure, database mismatch)
+exits non-zero **before** `migrate.js` is invoked. The connection string
+is passed only through the environment (never argv, never printed; refusal
+output is generic). The dummy `SESSION_SECRET` below exists solely because
+`backend/config.js` validates its presence/length on import; migrations do
+not sign anything, and the real runtime secret is never exposed to this
+command. Invoke Node directly with its absolute binary: npm is only a
+wrapper around the same command, and the service user may have Node
+without npm on its `PATH`.
+
+<!-- canonical-migration-invocation:start -->
 ```sh
 (
+  set -e
+  cd <app-dir>/current/backend
+  unset DATABASE_URL DATABASE_URL_DIRECT EXPECTED_DATABASE EXPECTED_DIRECT_HOST SESSION_SECRET NODE_ENV TEST_DATABASE_URL ALLOW_DB_RESET
   set -a; . <operator-env-file>; set +a
-  test -n "${DATABASE_URL_DIRECT:?operator direct URL is required}"
-  # Verify endpoint + target identity BEFORE any write (prints db name only):
-  case "$DATABASE_URL_DIRECT" in *-pooler.*) echo "refusing pooled endpoint for direct work"; exit 1;; esac
-  psql "$DATABASE_URL_DIRECT" -At -c 'select current_database()'
-  DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js
+  : "${DATABASE_URL_DIRECT:?DATABASE_URL_DIRECT is required}"
+  : "${EXPECTED_DATABASE:?EXPECTED_DATABASE is required}"
+  : "${EXPECTED_DIRECT_HOST:?EXPECTED_DIRECT_HOST is required}"
+  DATABASE_URL="$DATABASE_URL_DIRECT" \
+  EXPECTED_DATABASE="$EXPECTED_DATABASE" \
+  EXPECTED_DIRECT_HOST="$EXPECTED_DIRECT_HOST" \
+  SESSION_SECRET='migration-preflight-dummy-not-a-real-secret' \
+  NODE_ENV=production \
+  <node-binary> <<'EOF'
+const { Client } = require('pg');
+(async () => {
+  if (process.env.NODE_ENV !== 'production') throw new Error('production mode required');
+  if (!process.env.DATABASE_URL) throw new Error('database URL required');
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query('select current_database() as database');
+    if (!rows[0] || rows[0].database !== process.env.EXPECTED_DATABASE) {
+      throw new Error('connected database does not match EXPECTED_DATABASE');
+    }
+    if (!client.host || client.host !== process.env.EXPECTED_DIRECT_HOST) {
+      throw new Error('connected host does not match EXPECTED_DIRECT_HOST');
+    }
+    if (client.host.includes('-pooler.')) {
+      throw new Error('pooled endpoint refused for migrations');
+    }
+    process.stdout.write('migration preflight ok\n');
+  } finally {
+    await client.end().catch(() => {});
+  }
+})().catch(() => {
+  process.stderr.write('migration preflight refused\n');
+  process.exit(1);
+});
+EOF
+  DATABASE_URL="$DATABASE_URL_DIRECT" \
+  SESSION_SECRET='migration-preflight-dummy-not-a-real-secret' \
+  NODE_ENV=production \
+  <node-binary> scripts/migrate.js
 )
 ```
+<!-- canonical-migration-invocation:end -->
 
-The checks inside the subshell must confirm: the value is non-empty
-(required-expansion fails the command otherwise), the endpoint is the
-non-pooled host, and `current_database()` prints exactly the expected pilot
-database name. Only then does the migration run with
-`DATABASE_URL` pointed at the direct value by prefix assignment — the
-value itself is never typed, echoed, or logged. Invoke Node directly as
-shown: npm is only a wrapper around the same command, and the service user
-on the host may have Node without npm on its `PATH`. The subshell exits
-with the command; credentials do not remain in the parent shell.
+This exact invocation was exercised against stub `pg`/migration stand-ins:
+wrong-database, connect-failure, pooled-endpoint, unexpected-endpoint,
+missing-variable, and inherited-only cases each refused with **zero**
+migration executions; a clean-shell run with matching target identity
+invoked the migration **exactly once**, in production mode.
 
 Development/test-only variables that must **not** be set for the pilot API:
 `SEED_PASSWORD`, `TEST_DATABASE_URL` (with `NODE_ENV=test`), and
@@ -161,13 +215,15 @@ runtime if dependencies are shipped pre-installed).
 
 ## 5. Database migrations
 
-- Apply with the **direct** (non-pooled) connection, scoped to that one
-  operation (§3), invoking Node directly from the release's `backend/`
-  directory: `DATABASE_URL="$DATABASE_URL_DIRECT" <node-binary> scripts/migrate.js`.
-  `migrate.js` takes a session-level advisory lock — correct on a direct
-  connection, unsafe through the pooler. Migrations run in filename order
-  inside per-file transactions and applied files are recorded in
-  `schema_migrations`, so re-running is a no-op.
+- Apply **only** through the canonical invocation in §3 (scoped operator
+  subshell: direct connection, Node preflight, then migration with the same
+  target expansion). Do not use a bare `npm run migrate` /
+  `node scripts/migrate.js` shortcut: without the preflight there is no
+  target-identity, endpoint, or production-mode check. `migrate.js` takes a
+  session-level advisory lock — correct on a direct connection, unsafe
+  through the pooler. Migrations run in filename order inside per-file
+  transactions and applied files are recorded in `schema_migrations`, so
+  re-running is a no-op.
 - Current set: accounts/sessions, profiles/memberships, invitations,
   observations, observation context (explicit waking date and reported
   glucose context), and the optimistic row `version` used by conflict
@@ -309,10 +365,12 @@ demand it.
 Backup (before migrations, and on a schedule decided by the owner):
 
 - Neon point-in-time recovery / a pre-change branch on the pilot project is
-  the primary safety net; additionally take a logical dump with `pg_dump`
-  over the **direct** (non-pooled) connection, referenced only by variable
-  expansion scoped to that one operation (§3), to encrypted storage off the
-  host. Prefer a dump client matching the server's major version.
+  the primary safety net; additionally take a logical dump over the
+  **direct** (non-pooled) connection inside the same scoped operator
+  subshell pattern as §3 (direct endpoint + expected-target verification
+  before any work, connection passed through the environment rather than
+  as a command-line argument), to encrypted storage off the host. Prefer a
+  dump client matching the server's major version.
 
 Isolated restore rehearsal — **executed locally** (procedure below is the
 record of the rehearsal actually run, against disposable synthetic targets
