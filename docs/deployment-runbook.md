@@ -87,6 +87,11 @@ Frontend build-time configuration:
   string), `EXPECTED_DATABASE` (independently specified expected database
   name), and `EXPECTED_DIRECT_HOST` (independently specified direct
   endpoint hostname). It does **not** contain the runtime `SESSION_SECRET`.
+  Values must be **single-quoted** in this shell-sourced file: Neon
+  connection strings contain `&` (multiple query parameters), which an
+  unquoted assignment would split as a command separator and silently
+  truncate the URL. (The runtime systemd `EnvironmentFile` is not
+  shell-sourced and needs no quoting.)
 
 **Canonical migration invocation.** Migrations run only through this one
 invocation (referenced from §5; there is no unguarded shortcut). It unsets
